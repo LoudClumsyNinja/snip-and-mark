@@ -1,0 +1,36 @@
+$ErrorActionPreference = "Stop"
+
+$Root = Split-Path -Parent $PSScriptRoot
+Set-Location $Root
+
+Write-Host "Generating Microsoft Store assets and application icon..."
+.\.venv\Scripts\python.exe packaging\generate_store_assets.py
+
+Write-Host "Building LGPLv3-friendly --onedir distribution..."
+.\.venv\Scripts\python.exe -m PyInstaller `
+    --noconsole `
+    --onedir `
+    --clean `
+    --noconfirm `
+    --name SnipAndMark `
+    --specpath build `
+    --icon "packaging\msix\Assets\SnipAndMark.ico" `
+    --paths src `
+    --add-data "src\snip_and_mark\ui\assets;snip_and_mark\ui\assets" `
+    --hidden-import winrt.runtime `
+    --hidden-import winrt.runtime.interop `
+    --hidden-import winrt.windows.foundation `
+    --hidden-import winrt.windows.services.store `
+    --exclude-module PySide6.QtWebEngineCore `
+    --exclude-module PySide6.QtWebEngineWidgets `
+    --exclude-module PySide6.QtPdf `
+    --exclude-module PySide6.Qt3DCore `
+    --exclude-module PySide6.QtMultimedia `
+    --exclude-module PySide6.QtQuick `
+    run.py
+
+Copy-Item -Force "$Root\LICENSE" "$Root\dist\SnipAndMark\LICENSE"
+Copy-Item -Force "$Root\PRIVACY.md" "$Root\dist\SnipAndMark\PRIVACY.md"
+Copy-Item -Force "$Root\THIRD_PARTY_NOTICES.md" "$Root\dist\SnipAndMark\THIRD_PARTY_NOTICES.md"
+
+Write-Host "Done: $Root\dist\SnipAndMark\SnipAndMark.exe"

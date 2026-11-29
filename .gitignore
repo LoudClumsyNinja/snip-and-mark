@@ -1,0 +1,14 @@
+.venv/
+dist/
+build/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.spec
+*.msix
+*.pfx
+*.cer
+*.log
+stress_test_samples/
+.vscode/
+.idea/

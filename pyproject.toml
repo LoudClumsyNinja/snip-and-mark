@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snip-and-mark"
+version = "1.0.0"
+description = "Windows screen snipping, editable vector markup, and always-on-top pinning tool."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.7",
+    "Pillow>=10.0",
+    "comtypes>=1.4",
+    "winrt-runtime>=4.0",
+    "winrt-Windows.Foundation>=4.0",
+    "winrt-Windows.Services.Store>=4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+snip-and-mark = "snip_and_mark.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

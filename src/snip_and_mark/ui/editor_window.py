@@ -1,0 +1,536 @@
+from __future__ import annotations
+
+from datetime import datetime
+import logging
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QSizePolicy,
+    QToolBar,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from snip_and_mark.canvas.items import BaseMarkupItem
+from snip_and_mark.canvas.scene import MarkupScene
+from snip_and_mark.canvas.view import MarkupView
+from snip_and_mark.config.logger import copy_image_to_clipboard_with_retry
+from snip_and_mark.config.settings import SettingsManager
+from snip_and_mark.config.style import (
+    TOOL_DISPLAY_NAMES,
+    TOOL_SHORTCUTS,
+    MarkupStyle,
+    ToolType,
+)
+from snip_and_mark.ui.help_menu import HelpMenuButton
+from snip_and_mark.ui.icons import make_app_icon, make_tool_icon
+from snip_and_mark.ui.properties_bar import PropertiesBar
+
+
+class ToastOverlay(QLabel):
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet(
+            "background-color: rgba(17, 24, 39, 232);"
+            "color: #F9FAFB;"
+            "border: 1px solid #3B82F6;"
+            "border-radius: 8px;"
+            "padding: 7px 16px;"
+            "font-weight: 600;"
+        )
+        self.hide()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+
+    def show_message(self, text: str, duration_ms: int = 2200) -> None:
+        self.setText(text)
+        self.adjustSize()
+        self._reposition()
+        self.show()
+        self.raise_()
+        self._timer.start(duration_ms)
+
+    def _reposition(self) -> None:
+        p = self.parentWidget()
+        if p is None:
+            return
+        x = max(12, (p.width() - self.width()) // 2)
+        y = max(12, p.height() - self.height() - 18)
+        self.move(x, y)
+
+
+TOOL_ORDER: list[ToolType] = [
+    ToolType.SELECT,
+    ToolType.CALLOUT,
+    ToolType.CLOUD,
+    ToolType.CLOUD_PLUS,
+    ToolType.ARROW,
+    ToolType.LINE,
+    ToolType.POLYLINE,
+    ToolType.RECT,
+    ToolType.ELLIPSE,
+    ToolType.HIGHLIGHTER,
+    ToolType.PEN,
+    ToolType.TEXTBOX,
+    ToolType.SEQUENCE,
+    ToolType.BLUR,
+]
+
+
+class EditorWindow(QMainWindow):
+    new_snip_requested = Signal()
+    pin_requested = Signal(QImage, dict)
+    settings_requested = Signal()
+    help_action_requested = Signal(str)
+
+    def __init__(self, settings: SettingsManager, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.force_quit: bool = False
+
+        self.setWindowTitle("Snip & Mark")
+        self.setWindowIcon(make_app_icon())
+        self.resize(1220, 800)
+
+        self.scene = MarkupScene(parent=self)
+        self.scene.overflow_bg = settings.overflow_bg
+        self.sync_defaults_from_settings()
+
+        self.view = MarkupView(self.scene, self)
+
+        # Central container: [Left Tool Palette] + [Properties Bar / Canvas]
+        central = QWidget(self)
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.setSpacing(0)
+
+        self.properties_bar = PropertiesBar(self)
+        central_layout.addWidget(self.properties_bar)
+
+        body = QWidget(self)
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+
+        self.tool_palette = self._build_tool_palette()
+        body_layout.addWidget(self.tool_palette)
+        body_layout.addWidget(self.view, 1)
+
+        central_layout.addWidget(body, 1)
+        self.setCentralWidget(central)
+
+        self.toast = ToastOverlay(self.view.viewport())
+
+        self._build_main_toolbar()
+        self._build_status_bar()
+        self._wire_signals()
+        self._setup_shortcuts()
+
+        self.scene.set_active_tool(ToolType.CALLOUT)
+        self._on_scene_tool_changed(self.scene.active_tool)
+        self._update_status_bounds(*self.scene.current_export_rect())
+
+    def _build_main_toolbar(self) -> None:
+        tb = QToolBar("Main Toolbar", self)
+        tb.setMovable(False)
+        tb.setIconSize(QSize(18, 18))
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+
+        def add_btn(
+            icon_name: str,
+            text: str,
+            tooltip: str,
+            slot,
+            obj_name: str = "",
+            text_beside: bool = True,
+        ) -> QToolButton:
+            btn = QToolButton(self)
+            btn.setIcon(make_tool_icon(icon_name))
+            btn.setText(text)
+            btn.setToolTip(tooltip)
+            btn.setToolButtonStyle(
+                Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+                if text_beside
+                else Qt.ToolButtonStyle.ToolButtonIconOnly
+            )
+            if obj_name:
+                btn.setObjectName(obj_name)
+            btn.clicked.connect(slot)
+            tb.addWidget(btn)
+            return btn
+
+        self.btn_snip = add_btn(
+            "snip",
+            "New Snip",
+            f"Capture screen region ({self.settings.hotkey} or Ctrl+N)",
+            self.new_snip_requested.emit,
+            obj_name="PrimaryActionBtn",
+        )
+        add_btn("open", "Open", "Open image file (Ctrl+O)", self.open_image_file)
+        add_btn("paste", "Paste", "Paste image from clipboard (Ctrl+V)", self.paste_from_clipboard)
+
+        tb.addSeparator()
+
+        self.btn_undo = add_btn("undo", "", "Undo (Ctrl+Z)", self.scene.undo_stack.undo, text_beside=False)
+        self.btn_redo = add_btn("redo", "", "Redo (Ctrl+Y)", self.scene.undo_stack.redo, text_beside=False)
+        self.btn_undo.setEnabled(False)
+        self.btn_redo.setEnabled(False)
+
+        tb.addSeparator()
+
+        btn_zout = QToolButton(self)
+        btn_zout.setText("−")
+        btn_zout.setToolTip("Zoom Out")
+        btn_zout.clicked.connect(self.view.zoom_out)
+        tb.addWidget(btn_zout)
+
+        self.lbl_zoom_btn = QToolButton(self)
+        self.lbl_zoom_btn.setText("100%")
+        self.lbl_zoom_btn.setToolTip("Reset Zoom to 100%")
+        self.lbl_zoom_btn.clicked.connect(self.view.zoom_100)
+        tb.addWidget(self.lbl_zoom_btn)
+
+        btn_zin = QToolButton(self)
+        btn_zin.setText("+")
+        btn_zin.setToolTip("Zoom In")
+        btn_zin.clicked.connect(self.view.zoom_in)
+        tb.addWidget(btn_zin)
+
+        btn_fit = QToolButton(self)
+        btn_fit.setText("Fit")
+        btn_fit.setToolTip("Fit canvas to window")
+        btn_fit.clicked.connect(self.view.fit_to_window)
+        tb.addWidget(btn_fit)
+
+        tb.addSeparator()
+
+        bg_lbl = QLabel(" Margin Bg: ")
+        bg_lbl.setStyleSheet("color: #9CA3AF;")
+        tb.addWidget(bg_lbl)
+
+        self.combo_margin_bg = QComboBox(self)
+        self.combo_margin_bg.addItem("White", "white")
+        self.combo_margin_bg.addItem("Transparent", "transparent")
+        self.combo_margin_bg.addItem("Dark", "dark")
+        self.combo_margin_bg.setToolTip("Background color when Callouts extend outside the screenshot")
+        idx = self.combo_margin_bg.findData(self.scene.overflow_bg)
+        self.combo_margin_bg.setCurrentIndex(max(0, idx))
+        self.combo_margin_bg.currentIndexChanged.connect(self._on_margin_bg_changed)
+        tb.addWidget(self.combo_margin_bg)
+
+        spacer = QWidget(self)
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+
+        add_btn(
+            "pin",
+            "Pin to Screen",
+            "Pin floating screenshot on top (Ctrl+P)",
+            self.pin_to_screen,
+            obj_name="PinActionBtn",
+        )
+        add_btn("copy", "Copy", "Copy annotated image to clipboard (Ctrl+C)", self.copy_to_clipboard)
+        add_btn("save", "Save", "Save image to disk (Ctrl+S)", self.save_image)
+        add_btn("settings", "", "Customize App", self.settings_requested.emit, text_beside=False)
+        help_btn = HelpMenuButton(self, icon_size=18)
+        help_btn.action_triggered.connect(self.help_action_requested.emit)
+        tb.addWidget(help_btn)
+
+    def _build_tool_palette(self) -> QWidget:
+        panel = QWidget(self)
+        panel.setObjectName("ToolPalette")
+        panel.setFixedWidth(48)
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(5, 8, 5, 8)
+        lay.setSpacing(4)
+
+        self._tool_group = QButtonGroup(self)
+        self._tool_group.setExclusive(True)
+        self._tool_buttons: dict[ToolType, QToolButton] = {}
+
+        sep_after = {ToolType.SELECT, ToolType.CLOUD_PLUS, ToolType.POLYLINE, ToolType.ELLIPSE}
+        for tool in TOOL_ORDER:
+            btn = QToolButton(panel)
+            btn.setCheckable(True)
+            btn.setFixedSize(36, 34)
+            btn.setIconSize(QSize(20, 20))
+            btn.setIcon(make_tool_icon(tool.value))
+            sc = TOOL_SHORTCUTS.get(tool, "")
+            name = TOOL_DISPLAY_NAMES.get(tool, tool.value)
+            btn.setToolTip(f"{name} ({sc})" if sc else name)
+            btn.clicked.connect(lambda _=False, t=tool: self.scene.set_active_tool(t))
+            self._tool_group.addButton(btn)
+            self._tool_buttons[tool] = btn
+            lay.addWidget(btn)
+
+            if tool in sep_after:
+                line = QFrame(panel)
+                line.setFrameShape(QFrame.Shape.HLine)
+                line.setStyleSheet("background-color: #343944; max-height: 1px; margin: 2px 3px;")
+                lay.addWidget(line)
+
+        lay.addStretch(1)
+        return panel
+
+    def _build_status_bar(self) -> None:
+        sb = self.statusBar()
+        self.lbl_hint = QLabel("")
+        sb.addWidget(self.lbl_hint, 1)
+
+        self.lbl_base_size = QLabel("")
+        self.lbl_export_size = QLabel("")
+        self.lbl_zoom_status = QLabel("Zoom: 100%")
+        for lbl in (self.lbl_base_size, self.lbl_export_size, self.lbl_zoom_status):
+            lbl.setStyleSheet("padding: 0 8px;")
+            sb.addPermanentWidget(lbl)
+
+    def _wire_signals(self) -> None:
+        self.scene.tool_changed.connect(self._on_scene_tool_changed)
+        self.scene.selection_changed_items.connect(self._on_selection_changed)
+        self.scene.export_bounds_changed.connect(self._update_status_bounds)
+        self.scene.status_hint.connect(self.lbl_hint.setText)
+        self.scene.sequence_number_changed.connect(self.properties_bar.set_sequence_next)
+
+        self.scene.undo_stack.canUndoChanged.connect(self.btn_undo.setEnabled)
+        self.scene.undo_stack.canRedoChanged.connect(self.btn_redo.setEnabled)
+        self.scene.undo_stack.indexChanged.connect(lambda _idx: self._refresh_properties_bar())
+
+        self.view.zoom_changed.connect(self._on_zoom_changed)
+        self.view.set_default_from_item_requested.connect(self._on_set_default_from_item)
+        self.view.editing_text_changed.connect(self._on_editing_text_changed)
+
+        self.properties_bar.style_edited.connect(self._on_properties_style_edited)
+        self.properties_bar.set_default_requested.connect(self._on_set_default_requested)
+        self.properties_bar.reset_default_requested.connect(self._on_reset_default_requested)
+        self.properties_bar.sequence_next_changed.connect(self.scene.set_next_sequence_number)
+
+    def _setup_shortcuts(self) -> None:
+        # Global window shortcuts safe outside text editing
+        sc_copy = QShortcut(QKeySequence("Ctrl+C"), self)
+        sc_copy.activated.connect(self.copy_to_clipboard)
+        sc_paste = QShortcut(QKeySequence("Ctrl+V"), self)
+        sc_paste.activated.connect(self.paste_from_clipboard)
+        sc_undo = QShortcut(QKeySequence("Ctrl+Z"), self)
+        sc_undo.activated.connect(self.scene.undo_stack.undo)
+        sc_redo = QShortcut(QKeySequence("Ctrl+Y"), self)
+        sc_redo.activated.connect(self.scene.undo_stack.redo)
+        sc_redo2 = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        sc_redo2.activated.connect(self.scene.undo_stack.redo)
+
+        self._edit_safe_shortcuts = [sc_copy, sc_paste, sc_undo, sc_redo, sc_redo2]
+
+        sc_save = QShortcut(QKeySequence("Ctrl+S"), self)
+        sc_save.activated.connect(self.save_image)
+        sc_pin = QShortcut(QKeySequence("Ctrl+P"), self)
+        sc_pin.activated.connect(self.pin_to_screen)
+        sc_new = QShortcut(QKeySequence("Ctrl+N"), self)
+        sc_new.activated.connect(self.new_snip_requested.emit)
+        sc_open = QShortcut(QKeySequence("Ctrl+O"), self)
+        sc_open.activated.connect(self.open_image_file)
+        sc_fit = QShortcut(QKeySequence("Ctrl+0"), self)
+        sc_fit.activated.connect(self.view.fit_to_window)
+
+    def _on_editing_text_changed(self, editing: bool) -> None:
+        for sc in self._edit_safe_shortcuts:
+            sc.setEnabled(not editing)
+
+    # ------------------------------------------------------------------
+    # Properties & Defaults Sync
+    # ------------------------------------------------------------------
+    def sync_defaults_from_settings(self) -> None:
+        for tool in ToolType:
+            if tool == ToolType.SELECT:
+                continue
+            self.scene.set_tool_style(tool, self.settings.get_tool_default(tool))
+        self.scene.overflow_bg = self.settings.overflow_bg
+        if hasattr(self, "combo_margin_bg"):
+            idx = self.combo_margin_bg.findData(self.scene.overflow_bg)
+            self.combo_margin_bg.setCurrentIndex(max(0, idx))
+        if hasattr(self, "btn_snip"):
+            self.btn_snip.setToolTip(f"Capture screen region ({self.settings.hotkey} or Ctrl+N)")
+        if hasattr(self, "properties_bar"):
+            self._refresh_properties_bar()
+
+    def _on_scene_tool_changed(self, tool: ToolType) -> None:
+        btn = self._tool_buttons.get(tool)
+        if btn is not None:
+            btn.setChecked(True)
+        self._refresh_properties_bar()
+
+    def _on_selection_changed(self, _items: list) -> None:
+        self._refresh_properties_bar()
+
+    def _refresh_properties_bar(self) -> None:
+        selected = self.scene.selected_markup_items()
+        if selected:
+            primary = selected[0]
+            self.properties_bar.set_context(
+                primary.tool_type,
+                primary.style,
+                selected_mode=True,
+            )
+        else:
+            tool = self.scene.active_tool
+            self.properties_bar.set_context(
+                tool,
+                self.scene.get_active_style(tool),
+                selected_mode=False,
+            )
+        self.properties_bar.set_sequence_next(self.scene.next_sequence_number)
+
+    def _on_properties_style_edited(self, new_style: MarkupStyle) -> None:
+        self.scene.apply_style_to_selection_or_active(new_style)
+
+    def _on_set_default_requested(self, tool: ToolType, style: MarkupStyle) -> None:
+        self.settings.set_tool_default(tool, style)
+        self.scene.set_tool_style(tool, style)
+        name = TOOL_DISPLAY_NAMES.get(tool, tool.value).split(" (")[0]
+        self.toast.show_message(f"Saved default style for {name}")
+
+    def _on_reset_default_requested(self, tool: ToolType) -> None:
+        style = self.settings.reset_tool_default(tool)
+        self.scene.set_tool_style(tool, style)
+        self._refresh_properties_bar()
+        name = TOOL_DISPLAY_NAMES.get(tool, tool.value).split(" (")[0]
+        self.toast.show_message(f"Reset default style for {name}")
+
+    def _on_set_default_from_item(self, item: BaseMarkupItem) -> None:
+        self._on_set_default_requested(item.tool_type, item.style)
+
+    def _on_margin_bg_changed(self) -> None:
+        bg = str(self.combo_margin_bg.currentData() or "white")
+        self.scene.overflow_bg = bg
+        self.settings.overflow_bg = bg
+        self.settings.save()
+
+    def _on_zoom_changed(self, factor: float) -> None:
+        pct = f"{round(factor * 100)}%"
+        self.lbl_zoom_btn.setText(pct)
+        self.lbl_zoom_status.setText(f"Zoom: {pct}")
+
+    def _update_status_bounds(self, exp_rect: QRectF, expanded: bool) -> None:
+        base = self.scene.base_rect()
+        self.lbl_base_size.setText(f"Snip: {round(base.width())} × {round(base.height())}")
+        if expanded:
+            self.lbl_export_size.setText(
+                f"Export: {round(exp_rect.width())} × {round(exp_rect.height())} (+Margin)"
+            )
+            self.lbl_export_size.setStyleSheet("padding: 0 8px; color: #38BDF8; font-weight: 600;")
+        else:
+            self.lbl_export_size.setText(
+                f"Export: {round(exp_rect.width())} × {round(exp_rect.height())}"
+            )
+            self.lbl_export_size.setStyleSheet("padding: 0 8px; color: #9CA3AF;")
+
+    # ------------------------------------------------------------------
+    # Document / Export Actions
+    # ------------------------------------------------------------------
+    def load_captured_image(self, image: QImage) -> None:
+        if self.view.is_editing_text():
+            self.view.cancel_text_edit()
+        self.scene.set_base_image(image, clear_markups=True)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        QTimer.singleShot(0, self.view.fit_to_window)
+
+    def load_document(self, doc_state: dict[str, Any]) -> None:
+        if self.view.is_editing_text():
+            self.view.cancel_text_edit()
+        self.scene.load_document(doc_state)
+        self._refresh_properties_bar()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        QTimer.singleShot(0, self.view.fit_to_window)
+
+    def open_image_file(self) -> None:
+        start_dir = self.settings.last_save_dir or str(Path.home() / "Pictures")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Image",
+            start_dir,
+            "Images (*.png *.jpg *.jpeg *.bmp *.webp)",
+        )
+        if not path:
+            return
+        img = QImage(path)
+        if img.isNull():
+            self.toast.show_message("Could not load image file")
+            return
+        self.settings.last_save_dir = str(Path(path).parent)
+        self.settings.save()
+        self.load_captured_image(img)
+
+    def paste_from_clipboard(self) -> None:
+        img = QGuiApplication.clipboard().image()
+        if img.isNull():
+            self.toast.show_message("Clipboard does not contain an image")
+            return
+        self.load_captured_image(img)
+        self.toast.show_message(f"Pasted image ({img.width()} × {img.height()})")
+
+    def copy_to_clipboard(self) -> None:
+        if self.view.is_editing_text():
+            self.view.commit_text_edit()
+        img = self.scene.render_export_image()
+        if copy_image_to_clipboard_with_retry(img):
+            self.toast.show_message(f"Copied to clipboard ({img.width()} × {img.height()})")
+        else:
+            self.toast.show_message("Could not copy to clipboard — please try again")
+
+    def save_image(self) -> None:
+        if self.view.is_editing_text():
+            self.view.commit_text_edit()
+        img = self.scene.render_export_image()
+        start_dir = self.settings.last_save_dir or str(Path.home() / "Pictures")
+        default_name = f"Snip_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Annotated Snip",
+            str(Path(start_dir) / default_name),
+            "PNG Image (*.png);;JPEG Image (*.jpg *.jpeg)",
+        )
+        if not path:
+            return
+        if not img.save(path):
+            logging.getLogger("snip_and_mark").warning("Editor failed to save image to %s", path)
+            self.toast.show_message("Failed to save image")
+            return
+        self.settings.last_save_dir = str(Path(path).parent)
+        self.settings.save()
+        self.toast.show_message(f"Saved {Path(path).name}")
+
+    def pin_to_screen(self) -> None:
+        if self.view.is_editing_text():
+            self.view.commit_text_edit()
+        img = self.scene.render_export_image()
+        doc = self.scene.serialize_document()
+        self.hide()
+        self.pin_requested.emit(img, doc)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.toast._reposition()
+
+    def closeEvent(self, event) -> None:
+        if self.view.is_editing_text():
+            self.view.commit_text_edit()
+        if not self.force_quit and self.settings.minimize_to_tray:
+            event.ignore()
+            self.hide()
+            return
+        super().closeEvent(event)
