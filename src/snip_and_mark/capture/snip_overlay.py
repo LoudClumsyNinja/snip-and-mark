@@ -493,6 +493,16 @@ class ScreenSnipOverlay(QWidget):
                 event.accept()
                 return
         elif self._phase == "annotating":
+            if (
+                key == Qt.Key.Key_Shift
+                and not event.isAutoRepeat()
+                and self._scene is not None
+                and self._scene.update_drag_modifiers(
+                    event.modifiers() | Qt.KeyboardModifier.ShiftModifier
+                )
+            ):
+                event.accept()
+                return
             if key == Qt.Key.Key_Escape:
                 if self._view is not None and self._view.is_editing_text():
                     self._view.commit_text_edit(clear_selection=False)
@@ -505,6 +515,20 @@ class ScreenSnipOverlay(QWidget):
                 event.accept()
                 return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if (
+            self._phase == "annotating"
+            and event.key() == Qt.Key.Key_Shift
+            and not event.isAutoRepeat()
+            and self._scene is not None
+            and self._scene.update_drag_modifiers(
+                event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier
+            )
+        ):
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
 
     # ------------------------------------------------------------------
     # Inline Annotation Phase (with live 8-handle snip adjustment)

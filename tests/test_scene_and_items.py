@@ -744,3 +744,165 @@ def test_text_alignment_and_large_font_auto_fit(qt_app) -> None:
     big_c.auto_fit_text_box()
     assert big_c.box_rect.width() >= 200.0
     assert big_c.box_rect.height() >= 140.0
+
+
+def test_ctrl_drag_duplicate_and_dynamic_shift_axis_lock(qt_app) -> None:
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QGraphicsSceneMouseEvent
+
+    def _mouse(
+        ev_type: QEvent.Type,
+        pos: QPointF,
+        mods: Qt.KeyboardModifiers = Qt.KeyboardModifier.NoModifier,
+        button: Qt.MouseButton = Qt.MouseButton.LeftButton,
+    ) -> QGraphicsSceneMouseEvent:
+        ev = QGraphicsSceneMouseEvent(ev_type)
+        ev.setScenePos(pos)
+        ev.setModifiers(mods)
+        ev.setButton(button)
+        ev.setButtons(
+            Qt.MouseButton.NoButton
+            if ev_type == QEvent.Type.GraphicsSceneMouseRelease
+            else Qt.MouseButton.LeftButton
+        )
+        return ev
+
+    scene = MarkupScene(make_test_screenshot())
+    view = MarkupView(scene)
+
+    # 1. Right after adding a Line (while LINE tool stays active), Ctrl+Drag creates a copy
+    scene.set_active_tool(ToolType.LINE)
+    line = LineItem(QPointF(60.0, 100.0), QPointF(160.0, 100.0), BUILTIN_TOOL_DEFAULTS[ToolType.LINE])
+    scene.undo_stack.push(AddItemCommand(scene, line, "Add Line"))
+    assert scene.selected_markup_items() == [line]
+
+    mid = QPointF(110.0, 100.0)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    shift = Qt.KeyboardModifier.ShiftModifier
+    ctrl_shift = ctrl | shift
+
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, mid, ctrl))
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, mid + QPointF(40.0, 30.0), ctrl))
+    scene.mouseReleaseEvent(_mouse(QEvent.Type.GraphicsSceneMouseRelease, mid + QPointF(40.0, 30.0), ctrl))
+
+    items = scene.markup_items()
+    assert len(items) == 2
+    assert line.p1 == QPointF(60.0, 100.0)
+    assert line.p2 == QPointF(160.0, 100.0)
+    copied = [it for it in items if it is not line][0]
+    assert isinstance(copied, LineItem)
+    assert copied.p1 == QPointF(100.0, 130.0)
+    assert copied.p2 == QPointF(200.0, 130.0)
+    assert scene.selected_markup_items() == [copied]
+
+    # Single undo removes the Ctrl+dragged copy cleanly
+    scene.undo_stack.undo()
+    assert scene.markup_items() == [line]
+
+    # 2. Ctrl+Shift+Drag duplicates and locks strictly horizontal when |dx| >= |dy|
+    line.setSelected(True)
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, mid, ctrl_shift))
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, mid + QPointF(80.0, 25.0), ctrl_shift))
+    scene.mouseReleaseEvent(_mouse(QEvent.Type.GraphicsSceneMouseRelease, mid + QPointF(80.0, 25.0), ctrl_shift))
+
+    copied_h = [it for it in scene.markup_items() if it is not line][0]
+    assert isinstance(copied_h, LineItem)
+    assert copied_h.p1 == QPointF(140.0, 100.0)
+    assert copied_h.p2 == QPointF(240.0, 100.0)
+    scene.undo_stack.undo()
+    assert scene.markup_items() == [line]
+
+    # 3. Dynamic Shift toggling on/off mid-drag (including while mouse stays stationary)
+    line.setSelected(True)
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, mid, ctrl))
+    # Start diagonally without Shift -> copy moves diagonally (+70, +28)
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, mid + QPointF(70.0, 28.0), ctrl))
+    live_clone = scene._drag_cloned_items[0]
+    assert isinstance(live_clone, LineItem)
+    assert live_clone.p1 == QPointF(130.0, 128.0)
+
+    # Press Shift while mouse is stationary -> immediately straightens horizontally (+70, 0)
+    view.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Shift, ctrl_shift))
+    assert live_clone.p1 == QPointF(130.0, 100.0)
+
+    # Drag with Shift held where |dy| > |dx| -> switches cleanly to vertical lock (0, +95)
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, mid + QPointF(20.0, 95.0), ctrl_shift))
+    assert live_clone.p1 == QPointF(60.0, 195.0)
+
+    # Release Shift while mouse is stationary -> immediately unlocks to free (+20, +95)
+    view.keyReleaseEvent(QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Shift, ctrl))
+    assert live_clone.p1 == QPointF(80.0, 195.0)
+
+    # Press Shift again and release mouse -> commits straight vertically at (0, +95)
+    view.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Shift, ctrl_shift))
+    assert live_clone.p1 == QPointF(60.0, 195.0)
+    scene.mouseReleaseEvent(_mouse(QEvent.Type.GraphicsSceneMouseRelease, mid + QPointF(20.0, 95.0), ctrl_shift))
+    assert len(scene.markup_items()) == 2
+    assert live_clone.p1 == QPointF(60.0, 195.0)
+    assert live_clone.p2 == QPointF(160.0, 195.0)
+
+    # 4. In SELECT mode, Shift+Drag on an already-selected comment (TextBox & Callout)
+    #    does NOT deselect it and locks straight horizontal/vertical with repeated toggling
+    scene.set_active_tool(ToolType.SELECT)
+    tb = TextBoxItem(QRectF(220.0, 200.0, 120.0, 32.0), text="Note", style=BUILTIN_TOOL_DEFAULTS[ToolType.TEXTBOX])
+    callout = CalloutItem(
+        box_rect=QRectF(220.0, 60.0, 120.0, 32.0),
+        leaders=[CalloutLeader(QPointF(180.0, 76.0), QPointF(196.0, 76.0), True)],
+        text="Comment",
+        style=BUILTIN_TOOL_DEFAULTS[ToolType.CALLOUT],
+    )
+    scene.addItem(tb)
+    scene.addItem(callout)
+
+    scene.clearSelection()
+    tb.setSelected(True)
+    tb_center = tb.rect.center()
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, tb_center, shift))
+    assert tb.isSelected() is True
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, tb_center + QPointF(15.0, 40.0), shift))
+    assert tb.rect.topLeft() == QPointF(220.0, 240.0)
+    view.keyReleaseEvent(QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier))
+    assert tb.rect.topLeft() == QPointF(235.0, 240.0)
+    view.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Shift, shift))
+    assert tb.rect.topLeft() == QPointF(220.0, 240.0)
+    scene.mouseReleaseEvent(_mouse(QEvent.Type.GraphicsSceneMouseRelease, tb_center + QPointF(15.0, 40.0), shift))
+    assert tb.rect.topLeft() == QPointF(220.0, 240.0)
+
+    scene.clearSelection()
+    callout.setSelected(True)
+    c_center = callout.box_rect.center()
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, c_center, shift))
+    assert callout.isSelected() is True
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, c_center + QPointF(50.0, 18.0), shift))
+    scene.mouseReleaseEvent(_mouse(QEvent.Type.GraphicsSceneMouseRelease, c_center + QPointF(50.0, 18.0), shift))
+    assert callout.box_rect.topLeft() == QPointF(270.0, 60.0)
+
+    # 5. Stationary Ctrl+Click toggles multi-selection; Ctrl+Drag on multi-selected copies all;
+    #    Ctrl+Drag on an unselected item copies only that clicked item
+    scene.clearSelection()
+    tb.setSelected(True)
+    c_center2 = callout.box_rect.center()
+    # Stationary Ctrl+Click adds callout to multi-selection
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, c_center2, ctrl))
+    scene.mouseReleaseEvent(_mouse(QEvent.Type.GraphicsSceneMouseRelease, c_center2, ctrl))
+    assert set(scene.selected_markup_items()) == {tb, callout}
+
+    # Ctrl+Drag on multi-selected tb copies both tb and callout
+    before_count = len(scene.markup_items())
+    tb_center2 = tb.rect.center()
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, tb_center2, ctrl))
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, tb_center2 + QPointF(30.0, 20.0), ctrl))
+    scene.mouseReleaseEvent(_mouse(QEvent.Type.GraphicsSceneMouseRelease, tb_center2 + QPointF(30.0, 20.0), ctrl))
+    assert len(scene.markup_items()) == before_count + 2
+
+    # Ctrl+Drag directly on unselected `line` copies ONLY `line` (1 new item, not previous selection)
+    assert not line.isSelected()
+    before_count2 = len(scene.markup_items())
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, mid, ctrl))
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, mid + QPointF(0.0, -35.0), ctrl))
+    scene.mouseReleaseEvent(_mouse(QEvent.Type.GraphicsSceneMouseRelease, mid + QPointF(0.0, -35.0), ctrl))
+    assert len(scene.markup_items()) == before_count2 + 1
+    assert len(scene.selected_markup_items()) == 1
+    assert isinstance(scene.selected_markup_items()[0], LineItem)
+

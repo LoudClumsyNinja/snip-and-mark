@@ -108,7 +108,7 @@ class HandleGripItem(QGraphicsItem):
 
 
 TOOL_HINTS: dict[ToolType, str] = {
-    ToolType.SELECT: "Click to select, drag to move, drag handles to resize, Alt+drag to duplicate, Alt+Z to fit text box.",
+    ToolType.SELECT: "Click to select, drag to move (Shift locks straight), Ctrl+drag to duplicate, drag handles to resize, Alt+Z to fit text box.",
     ToolType.CALLOUT: "Click or drag from target point to place Callout arrow and comment box.",
     ToolType.CLOUD: "Drag to draw a Revision Cloud. Toggle Fill + Highlight in the bar above.",
     ToolType.CLOUD_PLUS: "Step 1: Drag to draw Revision Cloud. Step 2: Move and click to place comment box.",
@@ -171,6 +171,11 @@ class MarkupScene(QGraphicsScene):
         self._drag_last_pos: QPointF = QPointF()
         self._drag_orig_snapshots: list[tuple[BaseMarkupItem, dict[str, Any]]] = []
         self._drag_cloned_items: list[BaseMarkupItem] = []
+        self._drag_applied_offset: QPointF = QPointF()
+        self._drag_clone_sources: list[BaseMarkupItem] = []
+        self._drag_clone_base_snapshots: list[tuple[BaseMarkupItem, dict[str, Any]]] = []
+        self._drag_press_mods: Qt.KeyboardModifiers = Qt.KeyboardModifier.NoModifier
+        self._drag_hit_was_selected: bool = False
 
         self._preview_item: BaseMarkupItem | None = None
         self._pending_phase: str | None = None
@@ -434,6 +439,8 @@ class MarkupScene(QGraphicsScene):
             self.removeItem(self._preview_item)
         if self._marquee_item is not None and self._marquee_item.scene() is self:
             self.removeItem(self._marquee_item)
+        had_clones = bool(self._drag_cloned_items)
+        clone_sources = list(self._drag_clone_sources)
         for clone in self._drag_cloned_items:
             if clone.scene() is self:
                 self.removeItem(clone)
@@ -453,6 +460,16 @@ class MarkupScene(QGraphicsScene):
         self._drag_item = None
         self._drag_orig_snapshots.clear()
         self._drag_cloned_items.clear()
+        self._drag_applied_offset = QPointF()
+        self._drag_clone_sources.clear()
+        self._drag_clone_base_snapshots.clear()
+        self._drag_press_mods = Qt.KeyboardModifier.NoModifier
+        self._drag_hit_was_selected = False
+        if had_clones and clone_sources:
+            self.clearSelection()
+            for src in clone_sources:
+                if src.scene() is self:
+                    src.setSelected(True)
         if restored:
             self._emit_export_bounds()
             self.update()
@@ -506,39 +523,132 @@ class MarkupScene(QGraphicsScene):
         self.status_hint.emit(TOOL_HINTS.get(self.active_tool, ""))
         return True
 
+    @staticmethod
+    def _compute_move_offset(
+        start_pos: QPointF,
+        current_pos: QPointF,
+        mods: Qt.KeyboardModifiers,
+    ) -> QPointF:
+        dx = current_pos.x() - start_pos.x()
+        dy = current_pos.y() - start_pos.y()
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            if abs(dx) >= abs(dy):
+                return QPointF(dx, 0.0)
+            return QPointF(0.0, dy)
+        return QPointF(dx, dy)
+
+    def _ensure_clone_items_spawned(self) -> bool:
+        if self._drag_cloned_items:
+            if not self._drag_clone_base_snapshots:
+                self._drag_clone_base_snapshots = [
+                    (c, c.snapshot_geometry()) for c in self._drag_cloned_items
+                ]
+            return True
+        if not self._drag_clone_sources:
+            return False
+        clones: list[BaseMarkupItem] = []
+        base_z = self.next_z_value()
+        for idx, src in enumerate(self._drag_clone_sources):
+            clone = deserialize_item(src.to_dict())
+            clone.setZValue(base_z + idx)
+            self.addItem(clone)
+            clones.append(clone)
+        self.clearSelection()
+        for c in clones:
+            c.setSelected(True)
+        self._drag_cloned_items = clones
+        self._drag_clone_base_snapshots = [(c, c.snapshot_geometry()) for c in clones]
+        return True
+
+    def _apply_move_drag(self, pos: QPointF, mods: Qt.KeyboardModifiers) -> None:
+        self._drag_last_pos = QPointF(pos)
+        raw_dist = math.hypot(
+            pos.x() - self._drag_start_pos.x(),
+            pos.y() - self._drag_start_pos.y(),
+        )
+        if self._drag_mode == "move_clone":
+            if not self._drag_cloned_items and raw_dist < 2.0:
+                return
+            if not self._ensure_clone_items_spawned():
+                return
+            target_snapshots = self._drag_clone_base_snapshots
+        elif self._drag_mode == "move":
+            target_snapshots = self._drag_orig_snapshots
+        else:
+            return
+
+        offset = self._compute_move_offset(self._drag_start_pos, pos, mods)
+        if (
+            abs(offset.x() - self._drag_applied_offset.x()) <= 1e-9
+            and abs(offset.y() - self._drag_applied_offset.y()) <= 1e-9
+        ):
+            return
+
+        self._drag_applied_offset = offset
+        for it, base_geom in target_snapshots:
+            it.restore_geometry(base_geom)
+            if abs(offset.x()) > 1e-9 or abs(offset.y()) > 1e-9:
+                it.translate_all(offset.x(), offset.y(), region=self._drag_region)
+        self._sync_grip_positions()
+        self._emit_export_bounds()
+
+    def update_drag_modifiers(self, mods: Qt.KeyboardModifiers) -> bool:
+        """Immediately update active drag when Shift is pressed or released mid-drag."""
+        if self._drag_mode in ("move", "move_clone"):
+            self._apply_move_drag(self._drag_last_pos, mods)
+            return True
+        if self._drag_mode == "handle" and self._active_grip is not None:
+            self._active_grip.owner.drag_handle(
+                self._active_grip.spec.id, self._drag_last_pos, mods
+            )
+            self._sync_grip_positions()
+            self._emit_export_bounds()
+            return True
+        return False
+
     def _start_move_drag(
         self,
         pos: QPointF,
         hit: BaseMarkupItem,
         mods: Qt.KeyboardModifiers,
     ) -> None:
+        is_clone_mod = bool(
+            mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        )
+        is_shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        was_selected = hit.isSelected()
+
+        self._drag_hit_was_selected = was_selected
+        self._drag_press_mods = mods
+        self._drag_item = hit
+        self._drag_start_pos = QPointF(pos)
+        self._drag_last_pos = QPointF(pos)
+        self._drag_applied_offset = QPointF(0.0, 0.0)
+        self._drag_cloned_items.clear()
+        self._drag_clone_base_snapshots.clear()
+
+        if is_clone_mod:
+            sources = self.selected_markup_items() if was_selected else [hit]
+            if not sources:
+                sources = [hit]
+            self._drag_mode = "move_clone"
+            self._drag_clone_sources = list(sources)
+            self._drag_region = "move"
+            return
+
+        if not was_selected:
+            if self.active_tool == ToolType.SELECT and is_shift:
+                hit.setSelected(True)
+            else:
+                self.clearSelection()
+                hit.setSelected(True)
+
         selected = self.selected_markup_items()
         if not selected:
             return
-        if mods & Qt.KeyboardModifier.AltModifier:
-            # Alt+Drag duplicates immediately
-            clones: list[BaseMarkupItem] = []
-            base_z = self.next_z_value()
-            for idx, src in enumerate(selected):
-                clone = deserialize_item(src.to_dict())
-                clone.setZValue(base_z + idx)
-                self.addItem(clone)
-                clones.append(clone)
-            self.clearSelection()
-            for c in clones:
-                c.setSelected(True)
-            self._drag_mode = "move_clone"
-            self._drag_cloned_items = clones
-            self._drag_region = "move"
-            self._drag_start_pos = QPointF(pos)
-            self._drag_last_pos = QPointF(pos)
-        else:
-            self._drag_mode = "move"
-            self._drag_item = hit
-            self._drag_region = hit.hit_test_region(pos) if len(selected) == 1 else "move"
-            self._drag_start_pos = QPointF(pos)
-            self._drag_last_pos = QPointF(pos)
-            self._drag_orig_snapshots = [(it, it.snapshot_geometry()) for it in selected]
+        self._drag_mode = "move"
+        self._drag_region = hit.hit_test_region(pos) if len(selected) == 1 else "move"
+        self._drag_orig_snapshots = [(it, it.snapshot_geometry()) for it in selected]
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         pos = event.scenePos()
@@ -591,34 +701,35 @@ class MarkupScene(QGraphicsScene):
 
         # 2. Allow direct handle resize/rotate or dragging of an already-selected markup
         #    even while a drawing tool remains active (e.g. right after 1st Esc from text edit).
+        is_clone_mod = bool(
+            mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        )
         grip = self._top_handle_at(pos)
-        if grip is not None:
+        if grip is not None and not is_clone_mod:
             self._drag_mode = "handle"
             self._active_grip = grip
             self._drag_start_pos = QPointF(pos)
+            self._drag_last_pos = QPointF(pos)
             grip.owner.begin_geometry_edit()
             self._drag_orig_snapshots = [(grip.owner, grip.owner.snapshot_geometry())]
             event.accept()
             return
 
         if self.active_tool != ToolType.SELECT:
-            hit = self._top_markup_at(pos)
-            if hit is not None and hit.isSelected():
+            hit = self._top_markup_at(pos) or (
+                grip.owner if (is_clone_mod and grip is not None) else None
+            )
+            if hit is not None and (hit.isSelected() or is_clone_mod):
                 self._start_move_drag(pos, hit, mods)
                 event.accept()
                 return
 
-        # 3. SELECT mode interaction (move, Alt-clone, marquee)
+        # 3. SELECT mode interaction (move, Ctrl/Alt-clone, Shift straight lock, marquee)
         if self.active_tool == ToolType.SELECT:
-            hit = self._top_markup_at(pos)
+            hit = self._top_markup_at(pos) or (
+                grip.owner if (is_clone_mod and grip is not None) else None
+            )
             if hit is not None:
-                toggle = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
-                if toggle:
-                    hit.setSelected(not hit.isSelected())
-                elif not hit.isSelected():
-                    self.clearSelection()
-                    hit.setSelected(True)
-
                 self._start_move_drag(pos, hit, mods)
                 event.accept()
                 return
@@ -829,6 +940,7 @@ class MarkupScene(QGraphicsScene):
 
         # Select interactions
         if self._drag_mode == "handle" and self._active_grip is not None:
+            self._drag_last_pos = QPointF(pos)
             self._active_grip.owner.drag_handle(self._active_grip.spec.id, pos, mods)
             self._sync_grip_positions()
             self._emit_export_bounds()
@@ -836,18 +948,7 @@ class MarkupScene(QGraphicsScene):
             return
 
         if self._drag_mode in ("move", "move_clone"):
-            dx = pos.x() - self._drag_last_pos.x()
-            dy = pos.y() - self._drag_last_pos.y()
-            self._drag_last_pos = QPointF(pos)
-            targets = (
-                self._drag_cloned_items
-                if self._drag_mode == "move_clone"
-                else self.selected_markup_items()
-            )
-            for it in targets:
-                it.translate_all(dx, dy, region=self._drag_region)
-            self._sync_grip_positions()
-            self._emit_export_bounds()
+            self._apply_move_drag(pos, mods)
             event.accept()
             return
 
@@ -980,19 +1081,41 @@ class MarkupScene(QGraphicsScene):
             return
 
         if self._drag_mode == "move":
-            moved = math.hypot(
+            raw_moved = math.hypot(
                 pos.x() - self._drag_start_pos.x(),
                 pos.y() - self._drag_start_pos.y(),
             )
+            if raw_moved >= 0.5 or math.hypot(
+                self._drag_applied_offset.x(), self._drag_applied_offset.y()
+            ) >= 0.5:
+                self._apply_move_drag(pos, event.modifiers())
             snapshots = []
             for it, old_g in self._drag_orig_snapshots:
                 new_g = it.snapshot_geometry()
                 if old_g != new_g:
                     snapshots.append((it, old_g, new_g))
+            was_stationary = raw_moved < 2.0 and not snapshots
+            hit_item = self._drag_item
+            was_sel = self._drag_hit_was_selected
+            press_mods = self._drag_press_mods
+
             self._drag_mode = None
             self._drag_item = None
             self._drag_orig_snapshots.clear()
-            if snapshots and moved >= 0.5:
+            self._drag_applied_offset = QPointF()
+            self._drag_hit_was_selected = False
+            self._drag_press_mods = Qt.KeyboardModifier.NoModifier
+
+            if (
+                was_stationary
+                and self.active_tool == ToolType.SELECT
+                and was_sel
+                and bool(press_mods & Qt.KeyboardModifier.ShiftModifier)
+                and hit_item is not None
+            ):
+                hit_item.setSelected(False)
+
+            if snapshots:
                 self.undo_stack.push(ModifyGeometryCommand(self, snapshots, "Move Markup"))
             else:
                 self.on_scene_mutated()
@@ -1000,17 +1123,52 @@ class MarkupScene(QGraphicsScene):
             return
 
         if self._drag_mode == "move_clone":
-            clones = list(self._drag_cloned_items)
-            self._drag_mode = None
-            self._drag_cloned_items.clear()
-            moved = math.hypot(
+            raw_moved = math.hypot(
                 pos.x() - self._drag_start_pos.x(),
                 pos.y() - self._drag_start_pos.y(),
             )
-            if moved < 2.0:
+            if self._drag_cloned_items or raw_moved >= 2.0:
+                self._apply_move_drag(pos, event.modifiers())
+
+            clones = list(self._drag_cloned_items)
+            sources = list(self._drag_clone_sources)
+            applied_dist = math.hypot(
+                self._drag_applied_offset.x(), self._drag_applied_offset.y()
+            )
+            hit_item = self._drag_item
+            was_sel = self._drag_hit_was_selected
+            press_mods = self._drag_press_mods
+
+            self._drag_mode = None
+            self._drag_item = None
+            self._drag_cloned_items.clear()
+            self._drag_clone_sources.clear()
+            self._drag_clone_base_snapshots.clear()
+            self._drag_applied_offset = QPointF()
+            self._drag_hit_was_selected = False
+            self._drag_press_mods = Qt.KeyboardModifier.NoModifier
+
+            if not clones:
+                # Stationary Ctrl+Click (no drag): toggle selection in SELECT mode, or select item
+                if (
+                    bool(press_mods & Qt.KeyboardModifier.ControlModifier)
+                    and hit_item is not None
+                ):
+                    if self.active_tool == ToolType.SELECT:
+                        hit_item.setSelected(not was_sel)
+                    elif not was_sel:
+                        self.clearSelection()
+                        hit_item.setSelected(True)
+                self.refresh_handles()
+            elif raw_moved < 2.0 and applied_dist < 2.0:
                 for c in clones:
                     if c.scene() is self:
                         self.removeItem(c)
+                if sources:
+                    self.clearSelection()
+                    for src in sources:
+                        if src.scene() is self:
+                            src.setSelected(True)
                 self.refresh_handles()
             else:
                 for c in clones:

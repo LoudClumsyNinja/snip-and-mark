@@ -206,6 +206,12 @@ class MarkupView(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self.is_editing_text()
+            and not self.hasFocus()
+        ):
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -591,6 +597,11 @@ class MarkupView(QGraphicsView):
         key = event.key()
         mods = event.modifiers()
 
+        if key == Qt.Key.Key_Shift and not event.isAutoRepeat():
+            if sc.update_drag_modifiers(mods | Qt.KeyboardModifier.ShiftModifier):
+                event.accept()
+                return
+
         if key == Qt.Key.Key_Space and not event.isAutoRepeat():
             self._space_down = True
             self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
@@ -660,6 +671,11 @@ class MarkupView(QGraphicsView):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Shift and not event.isAutoRepeat():
+            eff_mods = event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier
+            if self.markup_scene().update_drag_modifiers(eff_mods):
+                event.accept()
+                return
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self._space_down = False
             if not self._panning:
