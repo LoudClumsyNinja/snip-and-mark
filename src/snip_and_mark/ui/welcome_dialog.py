@@ -18,10 +18,17 @@ from PySide6.QtWidgets import (
 
 from snip_and_mark.config.links import APP_NAME, APP_VERSION
 from snip_and_mark.config.settings import SettingsManager
-from snip_and_mark.platform.win_hotkey import parse_hotkey_string
+from snip_and_mark.platform.win_hotkey import (
+    is_windows_printscreen_snipping_enabled,
+    parse_hotkey_string,
+)
 from snip_and_mark.platform.win_startup import is_running_as_msix
 from snip_and_mark.ui.icons import make_app_icon
-from snip_and_mark.ui.settings_dialog import _KeyCaptureFilter
+from snip_and_mark.ui.settings_dialog import (
+    PRINTSCREEN_KEY,
+    _KeyCaptureFilter,
+    create_printscreen_hint_widget,
+)
 
 
 class WelcomeDialog(QDialog):
@@ -98,7 +105,12 @@ class WelcomeDialog(QDialog):
         presets_row.addStretch(1)
         form.addRow("Presets:", presets_row)
 
-        self.chk_startup = QCheckBox("Start Snip & Mark automatically when Windows starts")
+        self.printscreen_hint_widget, self.btn_printscreen_settings = create_printscreen_hint_widget(self)
+        form.addRow("", self.printscreen_hint_widget)
+        self.edit_hotkey.textChanged.connect(self._update_printscreen_hint)
+        self._update_printscreen_hint()
+
+        self.chk_startup = QCheckBox("Start Snip && Mark automatically when Windows starts")
         self.chk_startup.setChecked(settings.launch_at_startup)
         self.btn_startup_settings: QPushButton | None = None
         if is_running_as_msix():
@@ -135,6 +147,13 @@ class WelcomeDialog(QDialog):
         bottom.addWidget(self.btn_tray)
         bottom.addWidget(self.btn_try_snip)
         root.addLayout(bottom)
+
+    def _update_printscreen_hint(self, *_args) -> None:
+        show = (
+            parse_hotkey_string(self.edit_hotkey.text().strip()) == PRINTSCREEN_KEY
+            and is_windows_printscreen_snipping_enabled()
+        )
+        self.printscreen_hint_widget.setVisible(show)
 
     def _toggle_capture(self, active: bool) -> None:
         if active:

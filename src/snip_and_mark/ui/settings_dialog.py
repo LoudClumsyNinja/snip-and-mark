@@ -18,8 +18,39 @@ from PySide6.QtWidgets import (
 )
 
 from snip_and_mark.config.settings import SettingsManager
-from snip_and_mark.platform.win_hotkey import parse_hotkey_string
+from snip_and_mark.platform.win_hotkey import (
+    is_windows_printscreen_snipping_enabled,
+    parse_hotkey_string,
+)
 from snip_and_mark.platform.win_startup import get_launch_at_startup, is_running_as_msix
+
+PRINTSCREEN_KEY = (0, 0x2C)
+
+
+def create_printscreen_hint_widget(parent: QWidget | None = None) -> tuple[QWidget, QPushButton]:
+    """Amber note + button that opens Windows keyboard settings for the PrintScreen takeover."""
+    box = QWidget(parent)
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(5)
+    note = QLabel(
+        "Windows 11 reserves PrintScreen by default. Turn off 'Use the Print screen key "
+        "to open screen capture' in Windows Keyboard Settings so PrintScreen triggers "
+        "Snip && Mark."
+    )
+    note.setWordWrap(True)
+    note.setStyleSheet("color: #FBBF24; font-size: 8.5pt;")
+    btn = QPushButton("Open Windows Keyboard Settings...")
+    btn.clicked.connect(
+        lambda: QDesktopServices.openUrl(QUrl("ms-settings:easeofaccess-keyboard"))
+    )
+    row = QHBoxLayout()
+    row.addWidget(btn)
+    row.addStretch(1)
+    lay.addWidget(note)
+    lay.addLayout(row)
+    box.setVisible(False)
+    return box, btn
 
 
 class _KeyCaptureFilter(QObject):
@@ -107,6 +138,11 @@ class SettingsDialog(QDialog):
         presets_row.addStretch(1)
         form.addRow("Quick Presets:", presets_row)
 
+        self.printscreen_hint_widget, self.btn_printscreen_settings = create_printscreen_hint_widget(self)
+        form.addRow("", self.printscreen_hint_widget)
+        self.edit_hotkey.textChanged.connect(self._update_printscreen_hint)
+        self._update_printscreen_hint()
+
         # Overflow background
         self.combo_overflow_bg = QComboBox()
         self.combo_overflow_bg.addItem("White (#FFFFFF)", "white")
@@ -122,7 +158,7 @@ class SettingsDialog(QDialog):
         form.addRow("", self.chk_tray)
 
         # Launch at Windows startup
-        self.chk_startup = QCheckBox("Start Snip & Mark automatically when Windows starts")
+        self.chk_startup = QCheckBox("Start Snip && Mark automatically when Windows starts")
         self.btn_startup_settings: QPushButton | None = None
         if is_running_as_msix():
             self.chk_startup.setChecked(settings.launch_at_startup)
@@ -168,6 +204,13 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         bottom_row.addWidget(buttons)
         root.addLayout(bottom_row)
+
+    def _update_printscreen_hint(self, *_args) -> None:
+        show = (
+            parse_hotkey_string(self.edit_hotkey.text().strip()) == PRINTSCREEN_KEY
+            and is_windows_printscreen_snipping_enabled()
+        )
+        self.printscreen_hint_widget.setVisible(show)
 
     def _toggle_capture(self, active: bool) -> None:
         self._capturing = active

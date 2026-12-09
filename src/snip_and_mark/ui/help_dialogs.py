@@ -136,7 +136,7 @@ class HelpDialog(QDialog):
             f"{settings.hotkey:<18} Start new screen snip\n"
             f"{'Tab (hover)':<18} Toggle element vs full-window highlight\n"
             f"{'Enter / F':<18} Capture active monitor\n"
-            f"{'V / Esc':<18} Select & Edit mode (Esc keeps typed text)\n"
+            f"{'V / Esc':<18} Select tool / Esc (exit text -> deselect -> Select -> Copy & exit)\n"
             f"{'Q':<18} Callout (Arrow + Comment Box)\n"
             f"{'C / K':<18} Revision Cloud / Cloud+\n"
             f"{'A / L / N':<18} Arrow / Line / Polyline\n"

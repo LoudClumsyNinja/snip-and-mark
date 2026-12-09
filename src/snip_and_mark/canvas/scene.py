@@ -93,6 +93,13 @@ class HandleGripItem(QGraphicsItem):
             painter.setPen(QPen(border, 1.5))
             painter.setBrush(fill)
             painter.drawPolygon(diamond)
+        elif self.spec.kind == "rotate":
+            painter.setPen(QPen(QColor("#FFFFFF"), 1.6))
+            painter.setBrush(QColor("#0EA5E9"))
+            painter.drawEllipse(QRectF(-5.5, -5.5, 11.0, 11.0))
+            painter.setPen(QPen(QColor("#FFFFFF"), 1.2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawArc(QRectF(-2.8, -2.8, 5.6, 5.6), 45 * 16, 225 * 16)
         else:
             painter.setPen(QPen(QColor("#3B82F6"), 1.6))
             painter.setBrush(QColor("#FFFFFF"))
@@ -451,7 +458,10 @@ class MarkupScene(QGraphicsScene):
             self.update()
 
     def handle_escape(self) -> bool:
-        """Cancel active draw if in progress, otherwise switch to SELECT. Returns True if consumed."""
+        """Progressive Escape: cancel active draw -> deselect items -> switch to SELECT.
+
+        Returns True if Escape was consumed by the scene.
+        """
         if (
             self._pending_phase is not None
             or self._preview_item is not None
@@ -461,13 +471,11 @@ class MarkupScene(QGraphicsScene):
             self.refresh_handles()
             self.status_hint.emit(TOOL_HINTS.get(self.active_tool, ""))
             return True
-        if self.active_tool != ToolType.SELECT:
-            if self.selected_markup_items():
-                self.clearSelection()
-            self.set_active_tool(ToolType.SELECT)
-            return True
         if self.selected_markup_items():
             self.clearSelection()
+            return True
+        if self.active_tool != ToolType.SELECT:
+            self.set_active_tool(ToolType.SELECT)
             return True
         return False
 
@@ -497,6 +505,40 @@ class MarkupScene(QGraphicsScene):
                 self.removeItem(item)
         self.status_hint.emit(TOOL_HINTS.get(self.active_tool, ""))
         return True
+
+    def _start_move_drag(
+        self,
+        pos: QPointF,
+        hit: BaseMarkupItem,
+        mods: Qt.KeyboardModifiers,
+    ) -> None:
+        selected = self.selected_markup_items()
+        if not selected:
+            return
+        if mods & Qt.KeyboardModifier.AltModifier:
+            # Alt+Drag duplicates immediately
+            clones: list[BaseMarkupItem] = []
+            base_z = self.next_z_value()
+            for idx, src in enumerate(selected):
+                clone = deserialize_item(src.to_dict())
+                clone.setZValue(base_z + idx)
+                self.addItem(clone)
+                clones.append(clone)
+            self.clearSelection()
+            for c in clones:
+                c.setSelected(True)
+            self._drag_mode = "move_clone"
+            self._drag_cloned_items = clones
+            self._drag_region = "move"
+            self._drag_start_pos = QPointF(pos)
+            self._drag_last_pos = QPointF(pos)
+        else:
+            self._drag_mode = "move"
+            self._drag_item = hit
+            self._drag_region = hit.hit_test_region(pos) if len(selected) == 1 else "move"
+            self._drag_start_pos = QPointF(pos)
+            self._drag_last_pos = QPointF(pos)
+            self._drag_orig_snapshots = [(it, it.snapshot_geometry()) for it in selected]
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         pos = event.scenePos()
@@ -547,18 +589,27 @@ class MarkupScene(QGraphicsScene):
             event.accept()
             return
 
-        # 2. SELECT mode interaction (handles, move, Alt-clone, marquee)
-        if self.active_tool == ToolType.SELECT:
-            grip = self._top_handle_at(pos)
-            if grip is not None:
-                self._drag_mode = "handle"
-                self._active_grip = grip
-                self._drag_start_pos = QPointF(pos)
-                grip.owner.begin_geometry_edit()
-                self._drag_orig_snapshots = [(grip.owner, grip.owner.snapshot_geometry())]
+        # 2. Allow direct handle resize/rotate or dragging of an already-selected markup
+        #    even while a drawing tool remains active (e.g. right after 1st Esc from text edit).
+        grip = self._top_handle_at(pos)
+        if grip is not None:
+            self._drag_mode = "handle"
+            self._active_grip = grip
+            self._drag_start_pos = QPointF(pos)
+            grip.owner.begin_geometry_edit()
+            self._drag_orig_snapshots = [(grip.owner, grip.owner.snapshot_geometry())]
+            event.accept()
+            return
+
+        if self.active_tool != ToolType.SELECT:
+            hit = self._top_markup_at(pos)
+            if hit is not None and hit.isSelected():
+                self._start_move_drag(pos, hit, mods)
                 event.accept()
                 return
 
+        # 3. SELECT mode interaction (move, Alt-clone, marquee)
+        if self.active_tool == ToolType.SELECT:
             hit = self._top_markup_at(pos)
             if hit is not None:
                 toggle = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
@@ -568,35 +619,7 @@ class MarkupScene(QGraphicsScene):
                     self.clearSelection()
                     hit.setSelected(True)
 
-                selected = self.selected_markup_items()
-                if not selected:
-                    event.accept()
-                    return
-
-                if mods & Qt.KeyboardModifier.AltModifier:
-                    # Alt+Drag duplicates immediately
-                    clones: list[BaseMarkupItem] = []
-                    base_z = self.next_z_value()
-                    for idx, src in enumerate(selected):
-                        clone = deserialize_item(src.to_dict())
-                        clone.setZValue(base_z + idx)
-                        self.addItem(clone)
-                        clones.append(clone)
-                    self.clearSelection()
-                    for c in clones:
-                        c.setSelected(True)
-                    self._drag_mode = "move_clone"
-                    self._drag_cloned_items = clones
-                    self._drag_region = "move"
-                    self._drag_start_pos = QPointF(pos)
-                    self._drag_last_pos = QPointF(pos)
-                else:
-                    self._drag_mode = "move"
-                    self._drag_item = hit
-                    self._drag_region = hit.hit_test_region(pos) if len(selected) == 1 else "move"
-                    self._drag_start_pos = QPointF(pos)
-                    self._drag_last_pos = QPointF(pos)
-                    self._drag_orig_snapshots = [(it, it.snapshot_geometry()) for it in selected]
+                self._start_move_drag(pos, hit, mods)
                 event.accept()
                 return
 
@@ -615,7 +638,7 @@ class MarkupScene(QGraphicsScene):
             event.accept()
             return
 
-        # 3. Drawing tools
+        # 4. Drawing tools
         self._start_drawing_tool(pos, mods)
         event.accept()
 
@@ -776,6 +799,8 @@ class MarkupScene(QGraphicsScene):
         item = self._preview_item
         assert isinstance(item, CalloutItem)
         self._position_callout_box_for_cursor(item, cursor)
+        if item.style.font_size > 16:
+            item.auto_fit_text_box()
         self._preview_item = None
         self._pending_phase = None
         if item.scene() is self:
@@ -788,6 +813,8 @@ class MarkupScene(QGraphicsScene):
         item = self._preview_item
         assert isinstance(item, CloudPlusItem)
         self._position_cloud_plus_box_for_cursor(item, cursor)
+        if item.style.font_size > 16:
+            item.auto_fit_text_box()
         self._preview_item = None
         self._pending_phase = None
         if item.scene() is self:
@@ -935,6 +962,7 @@ class MarkupScene(QGraphicsScene):
         # 1. Finalize SELECT interactions
         if self._drag_mode == "handle" and self._active_grip is not None:
             owner = self._active_grip.owner
+            handle_id = self._active_grip.spec.id
             owner.end_geometry_edit()
             old_item, old_g = self._drag_orig_snapshots[0]
             new_g = owner.snapshot_geometry()
@@ -942,8 +970,9 @@ class MarkupScene(QGraphicsScene):
             self._active_grip = None
             self._drag_orig_snapshots.clear()
             if old_g != new_g:
+                undo_label = "Rotate Text Box" if handle_id == "rotate" else "Resize Markup"
                 self.undo_stack.push(
-                    ModifyGeometryCommand(self, [(old_item, old_g, new_g)], "Resize Markup")
+                    ModifyGeometryCommand(self, [(old_item, old_g, new_g)], undo_label)
                 )
             else:
                 self.on_scene_mutated()
@@ -1091,6 +1120,8 @@ class MarkupScene(QGraphicsScene):
                         "manual_width": False,
                     }
                 )
+            if item.style.font_size > 16:
+                item.auto_fit_height()
             self.undo_stack.push(AddItemCommand(self, item, "Add Text Box"))
             self.request_text_edit.emit(item)
             event.accept()

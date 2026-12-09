@@ -223,7 +223,7 @@ class CalloutItem(BaseMarkupItem):
             sz = compute_wrapped_text_size(
                 self.text,
                 font,
-                max_auto_width=280.0,
+                max_auto_width=max(280.0, float(self.style.font_size) * 10.0),
                 pad_x=TEXT_PAD_X,
                 pad_y=TEXT_PAD_Y,
                 min_w=max(96.0, self.box_rect.width()),
@@ -590,7 +590,7 @@ class CloudPlusItem(BaseMarkupItem):
             sz = compute_wrapped_text_size(
                 self.text,
                 font,
-                max_auto_width=280.0,
+                max_auto_width=max(280.0, float(self.style.font_size) * 10.0),
                 pad_x=TEXT_PAD_X,
                 pad_y=TEXT_PAD_Y,
                 min_w=max(96.0, self.box_rect.width()),

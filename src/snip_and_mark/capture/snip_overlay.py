@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import shiboken6
+
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
@@ -38,7 +40,11 @@ from snip_and_mark.capture.screen_capture import (
 from snip_and_mark.capture.uia_detect import clear_uia_cache, find_uia_rect_at
 from snip_and_mark.config.settings import SettingsManager
 from snip_and_mark.config.style import MarkupStyle, ToolType
-from snip_and_mark.ui.inline_toolbar import InlineToolBar, compute_inline_bar_positions
+from snip_and_mark.ui.inline_toolbar import (
+    InlineToolBar,
+    clamp_bar_position,
+    compute_inline_bar_positions,
+)
 from snip_and_mark.ui.properties_bar import PropertiesBar
 
 _HANDLE_CURSORS: dict[str, Qt.CursorShape] = {
@@ -214,7 +220,10 @@ class ScreenSnipOverlay(QWidget):
         self._chrome_item: _SnipChromeItem | None = None
         self._tools_bar: InlineToolBar | None = None
         self._props_bar: PropertiesBar | None = None
+        self._tools_bar_user_moved: bool = False
+        self._props_bar_user_moved: bool = False
         self._edit_safe_shortcuts: list[QShortcut] = []
+        self._closing: bool = False
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -486,13 +495,13 @@ class ScreenSnipOverlay(QWidget):
         elif self._phase == "annotating":
             if key == Qt.Key.Key_Escape:
                 if self._view is not None and self._view.is_editing_text():
-                    self._view.commit_text_edit(clear_selection=True)
+                    self._view.commit_text_edit(clear_selection=False)
                     event.accept()
                     return
                 if self._scene is not None and self._scene.handle_escape():
                     event.accept()
                     return
-                self.controller.cancel()
+                self._do_copy()
                 event.accept()
                 return
         super().keyPressEvent(event)
@@ -535,6 +544,9 @@ class ScreenSnipOverlay(QWidget):
         self._view.viewport().installEventFilter(self)
         self._view.show()
 
+        self._tools_bar_user_moved = False
+        self._props_bar_user_moved = False
+
         self._tools_bar = InlineToolBar(self)
         self._tools_bar.tool_selected.connect(self._scene.set_active_tool)
         self._tools_bar.undo_requested.connect(self._scene.undo_stack.undo)
@@ -544,19 +556,35 @@ class ScreenSnipOverlay(QWidget):
         self._tools_bar.copy_requested.connect(self._do_copy)
         self._tools_bar.cancel_requested.connect(self.controller.cancel)
         self._tools_bar.help_action_requested.connect(self._on_help_action_requested)
+        self._tools_bar.set_drag_bounds_resolver(self._clamp_bar_drag_pos)
+        self._tools_bar.user_moved.connect(lambda _pt: self._mark_bar_user_moved("tools"))
+        self._tools_bar.reset_position_requested.connect(lambda: self._reset_bar_position("tools"))
 
-        self._props_bar = PropertiesBar(self)
+        self._props_bar = PropertiesBar(self, draggable=True)
         self._props_bar.setStyleSheet(
             "QFrame#PropertiesBar {"
-            " background-color: rgba(34, 37, 44, 245);"
-            " border: 1px solid #4B5563;"
-            " border-radius: 7px;"
+            " background-color: rgba(24, 27, 33, 248);"
+            " border: 1px solid #3F4756;"
+            " border-radius: 2px;"
             "}"
+            "QFrame#PropertiesBar QSpinBox, QFrame#PropertiesBar QDoubleSpinBox,"
+            " QFrame#PropertiesBar QComboBox {"
+            " border-radius: 2px; padding: 1px 4px; min-height: 20px;"
+            "}"
+            "QFrame#PropertiesBar QSpinBox, QFrame#PropertiesBar QDoubleSpinBox {"
+            " padding-right: 16px;"
+            "}"
+            "QFrame#PropertiesBar QToolButton { border-radius: 1px; }"
+            "QFrame#PropertiesBar QPushButton { border-radius: 2px; padding: 2px 8px; }"
+            "QFrame#PropertiesBar QCheckBox::indicator { border-radius: 1px; }"
         )
         self._props_bar.style_edited.connect(self._scene.apply_style_to_selection_or_active)
         self._props_bar.set_default_requested.connect(self._on_set_default)
         self._props_bar.reset_default_requested.connect(self._on_reset_default)
         self._props_bar.sequence_next_changed.connect(self._scene.set_next_sequence_number)
+        self._props_bar.set_drag_bounds_resolver(self._clamp_bar_drag_pos)
+        self._props_bar.user_moved.connect(lambda _pt: self._mark_bar_user_moved("props"))
+        self._props_bar.reset_position_requested.connect(lambda: self._reset_bar_position("props"))
 
         self._scene.tool_changed.connect(self._on_tool_changed)
         self._scene.selection_changed_items.connect(lambda _items: self._refresh_props())
@@ -693,9 +721,36 @@ class ScreenSnipOverlay(QWidget):
                         return True
         return super().eventFilter(obj, event)
 
+    def prepare_close(self) -> None:
+        """Detach scene/bars and silence signals so teardown never touches deleted C++ objects."""
+        if self._closing:
+            return
+        self._closing = True
+        try:
+            self._hover_timer.stop()
+        except RuntimeError:
+            pass
+        scene = self._scene
+        if scene is not None and shiboken6.isValid(scene):
+            scene.blockSignals(True)
+            if shiboken6.isValid(scene.undo_stack):
+                scene.undo_stack.blockSignals(True)
+        if self._view is not None and shiboken6.isValid(self._view):
+            self._view.blockSignals(True)
+        self._scene = None
+        self._props_bar = None
+        self._tools_bar = None
+
+    def closeEvent(self, event) -> None:
+        self.prepare_close()
+        super().closeEvent(event)
+
     def _on_editing_text_changed(self, editing: bool) -> None:
+        if self._closing:
+            return
         for sc in self._edit_safe_shortcuts:
-            sc.setEnabled(not editing)
+            if shiboken6.isValid(sc):
+                sc.setEnabled(not editing)
 
     def _on_tool_changed(self, tool: ToolType) -> None:
         if self._tools_bar is not None:
@@ -703,7 +758,13 @@ class ScreenSnipOverlay(QWidget):
         self._refresh_props()
 
     def _refresh_props(self) -> None:
-        if self._scene is None or self._props_bar is None:
+        if (
+            self._closing
+            or self._scene is None
+            or self._props_bar is None
+            or not shiboken6.isValid(self._scene)
+            or not shiboken6.isValid(self._props_bar)
+        ):
             return
         selected = self._scene.selected_markup_items()
         if selected:
@@ -715,15 +776,70 @@ class ScreenSnipOverlay(QWidget):
         self._props_bar.set_sequence_next(self._scene.next_sequence_number)
         self._position_bars()
 
+    def _mark_bar_user_moved(self, which: str) -> None:
+        if which == "tools":
+            self._tools_bar_user_moved = True
+        else:
+            self._props_bar_user_moved = True
+
+    def _reset_bar_position(self, which: str) -> None:
+        if which == "tools":
+            self._tools_bar_user_moved = False
+        else:
+            self._props_bar_user_moved = False
+        self._position_bars()
+
+    def _clamp_bar_drag_pos(
+        self,
+        desired_pos: QPoint,
+        bar_size: QSize,
+        cursor_pos: QPoint,
+    ) -> QPoint:
+        rects = self._overlay_screen_rects()
+        if len(rects) <= 1:
+            return clamp_bar_position(
+                desired_pos,
+                bar_size,
+                self._monitor_rect_for_point(cursor_pos),
+                margin=4,
+            )
+        cand = clamp_bar_position(desired_pos, bar_size, self.rect(), margin=4)
+        cand_rect = QRect(cand, bar_size)
+        center_pt = cand_rect.center()
+        grip_pt = cand + QPoint(8, bar_size.height() // 2)
+        if any(r.contains(center_pt) or r.contains(grip_pt) for r in rects):
+            return cand
+        return clamp_bar_position(
+            desired_pos,
+            bar_size,
+            self._monitor_rect_for_point(cursor_pos),
+            margin=4,
+        )
+
     def _position_bars(self) -> None:
-        if self._tools_bar is None or self._props_bar is None:
+        if (
+            self._closing
+            or self._tools_bar is None
+            or self._props_bar is None
+            or not shiboken6.isValid(self._tools_bar)
+            or not shiboken6.isValid(self._props_bar)
+        ):
             return
         self._tools_bar.adjustSize()
         self._props_bar.adjustSize()
         mon_rect = self._monitor_rect_for_point(self._locked_sel.center())
-        max_w = max(200, mon_rect.width() - 16)
-        tools_sz = QSize(min(self._tools_bar.sizeHint().width(), max_w), self._tools_bar.height())
-        props_sz = QSize(min(self._props_bar.sizeHint().width(), max_w), self._props_bar.height())
+        default_max_w = max(200, mon_rect.width() - 16)
+
+        t_center = self._tools_bar.geometry().center()
+        t_mon = self._monitor_rect_for_point(t_center) if self._tools_bar_user_moved else mon_rect
+        t_max_w = max(200, t_mon.width() - 16) if self._tools_bar_user_moved else default_max_w
+
+        p_center = self._props_bar.geometry().center()
+        p_mon = self._monitor_rect_for_point(p_center) if self._props_bar_user_moved else mon_rect
+        p_max_w = max(200, p_mon.width() - 16) if self._props_bar_user_moved else default_max_w
+
+        tools_sz = QSize(min(self._tools_bar.sizeHint().width(), t_max_w), self._tools_bar.height())
+        props_sz = QSize(min(self._props_bar.sizeHint().width(), p_max_w), self._props_bar.height())
         self._tools_bar.resize(tools_sz)
         self._props_bar.resize(props_sz)
 
@@ -734,8 +850,15 @@ class ScreenSnipOverlay(QWidget):
             tools_sz,
             props_sz,
         )
-        self._tools_bar.move(t_pos)
-        self._props_bar.move(p_pos)
+        if self._tools_bar_user_moved:
+            self._tools_bar.move(self._clamp_bar_drag_pos(self._tools_bar.pos(), tools_sz, t_center))
+        else:
+            self._tools_bar.move(t_pos)
+
+        if self._props_bar_user_moved:
+            self._props_bar.move(self._clamp_bar_drag_pos(self._props_bar.pos(), props_sz, p_center))
+        else:
+            self._props_bar.move(p_pos)
 
     def _on_set_default(self, tool: ToolType, style: MarkupStyle) -> None:
         if self.settings is not None:
@@ -791,12 +914,19 @@ class ScreenSnipOverlay(QWidget):
         img = self._scene.render_export_image()
         doc = self._scene.serialize_document()
         exp_rect, _ = self._scene.current_export_rect()
-        mon = self._monitor_info_for_overlay_point(self._locked_sel.center())
         pr = self.captured.phys_virtual_rect
+        gx_phys = (pr.left() + round(exp_rect.left())) if pr is not None else 0
+        gy_phys = (pr.top() + round(exp_rect.top())) if pr is not None else 0
+        mon: MonitorGeometryInfo | None = None
+        if pr is not None and self.captured.monitors:
+            mon = next(
+                (m for m in self.captured.monitors if m.phys_rect.contains(gx_phys, gy_phys)),
+                None,
+            )
+        if mon is None:
+            mon = self._monitor_info_for_overlay_point(self._locked_sel.center())
         if mon is not None and pr is not None:
             mon_dpr = max(0.25, float(mon.dpr))
-            gx_phys = pr.left() + round(exp_rect.left())
-            gy_phys = pr.top() + round(exp_rect.top())
             pin_pos = mon.qt_rect.topLeft() + QPoint(
                 round((gx_phys - mon.phys_rect.left()) / mon_dpr),
                 round((gy_phys - mon.phys_rect.top()) / mon_dpr),
@@ -986,6 +1116,7 @@ class SnipSessionController(QObject):
 
     def _close_overlay(self) -> None:
         if self._overlay is not None:
+            self._overlay.prepare_close()
             self._overlay._hover_timer.stop()
             self._overlay.hide()
             self._overlay._cached_qimage = QImage()

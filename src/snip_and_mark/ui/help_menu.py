@@ -22,21 +22,40 @@ class HelpMenuButton(QToolButton):
 
     action_triggered = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None, icon_size: int = 20) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        icon_size: int = 20,
+        button_size: int = 30,
+        crisp: bool = False,
+    ) -> None:
         super().__init__(parent)
-        self.setFixedSize(30, 30)
+        self.setFixedSize(button_size, button_size)
         self.setIconSize(QSize(icon_size, icon_size))
-        self.setIcon(make_tool_icon("help", "#E5E7EB"))
+        if crisp:
+            self.setIcon(
+                make_tool_icon("help", "#D1D5DB", logical_size=icon_size, stroke_px=1.35)
+            )
+        else:
+            self.setIcon(make_tool_icon("help", "#E5E7EB"))
         self.setToolTip("Help, Feedback, Customize & Zack's College Fund")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self._menu = _HoverPopupMenu(self)
-        self._menu.setStyleSheet(
-            "QMenu { background-color: #22252C; border: 1px solid #4B5563; border-radius: 6px; padding: 5px; }"
-            "QMenu::item { padding: 7px 18px 7px 12px; border-radius: 4px; color: #F3F4F6; }"
-            "QMenu::item:selected { background-color: #2563EB; color: #FFFFFF; }"
-            "QMenu::separator { height: 1px; background: #374151; margin: 4px 8px; }"
-        )
+        if crisp:
+            self._menu.setStyleSheet(
+                "QMenu { background-color: #181B21; border: 1px solid #3F4756; border-radius: 2px; padding: 3px; }"
+                "QMenu::item { padding: 5px 16px 5px 10px; border-radius: 1px; color: #F3F4F6; }"
+                "QMenu::item:selected { background-color: #2563EB; color: #FFFFFF; }"
+                "QMenu::separator { height: 1px; background: #374151; margin: 3px 6px; }"
+            )
+        else:
+            self._menu.setStyleSheet(
+                "QMenu { background-color: #22252C; border: 1px solid #4B5563; border-radius: 6px; padding: 5px; }"
+                "QMenu::item { padding: 7px 18px 7px 12px; border-radius: 4px; color: #F3F4F6; }"
+                "QMenu::item:selected { background-color: #2563EB; color: #FFFFFF; }"
+                "QMenu::separator { height: 1px; background: #374151; margin: 4px 8px; }"
+            )
 
         act_help = self._menu.addAction(make_tool_icon("help"), "Help && Shortcuts")
         act_help.triggered.connect(lambda: self.action_triggered.emit("help"))

@@ -520,9 +520,10 @@ def test_inline_editor_ignores_popup_focus_out(qt_app) -> None:
     assert view.is_editing_text() is False
 
 
-def test_two_step_escape_from_callout_text_edit(qt_app) -> None:
-    from PySide6.QtCore import Qt
+def test_progressive_escape_from_callout_text_edit(qt_app) -> None:
+    from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QGraphicsSceneMouseEvent
 
     scene = MarkupScene(make_test_screenshot())
     view = MarkupView(scene)
@@ -542,16 +543,204 @@ def test_two_step_escape_from_callout_text_edit(qt_app) -> None:
     assert editor is not None
     editor.setPlainText("Callout note")
 
-    # 1st Esc: exits text box, keeps typed text, deselects comment, stays in CALLOUT tool
-    esc1 = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    # 1st Esc: exits text box, keeps typed text, keeps callout selected (handles visible), keeps CALLOUT tool
+    esc1 = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
     editor.keyPressEvent(esc1)
     assert view.is_editing_text() is False
     assert callout.get_text() == "Callout note"
+    assert scene.selected_markup_items() == [callout]
+    assert len(scene._handle_grips) > 0
+    assert scene.active_tool == ToolType.CALLOUT
+
+    # While still in CALLOUT tool, user can immediately drag the selected box or its handles without creating a new callout
+    orig_tip = QPointF(callout.leaders[0].tip)
+    tip_handle_pos = next(h.scene_pos for h in callout.get_handles() if h.id == "tip_0")
+    press_h = QGraphicsSceneMouseEvent(QEvent.Type.GraphicsSceneMousePress)
+    press_h.setScenePos(tip_handle_pos)
+    press_h.setButton(Qt.MouseButton.LeftButton)
+    press_h.setButtons(Qt.MouseButton.LeftButton)
+    scene.mousePressEvent(press_h)
+    move_h = QGraphicsSceneMouseEvent(QEvent.Type.GraphicsSceneMouseMove)
+    move_h.setScenePos(tip_handle_pos + QPointF(10.0, 15.0))
+    move_h.setButtons(Qt.MouseButton.LeftButton)
+    scene.mouseMoveEvent(move_h)
+    rel_h = QGraphicsSceneMouseEvent(QEvent.Type.GraphicsSceneMouseRelease)
+    rel_h.setScenePos(tip_handle_pos + QPointF(10.0, 15.0))
+    rel_h.setButton(Qt.MouseButton.LeftButton)
+    scene.mouseReleaseEvent(rel_h)
+    assert callout.leaders[0].tip == orig_tip + QPointF(10.0, 15.0)
+    assert len(scene.markup_items()) == 1
+
+    orig_box_pos = callout.box_rect.topLeft()
+    box_center = callout.box_rect.center()
+    press_b = QGraphicsSceneMouseEvent(QEvent.Type.GraphicsSceneMousePress)
+    press_b.setScenePos(box_center)
+    press_b.setButton(Qt.MouseButton.LeftButton)
+    press_b.setButtons(Qt.MouseButton.LeftButton)
+    scene.mousePressEvent(press_b)
+    move_b = QGraphicsSceneMouseEvent(QEvent.Type.GraphicsSceneMouseMove)
+    move_b.setScenePos(box_center + QPointF(20.0, 12.0))
+    move_b.setButtons(Qt.MouseButton.LeftButton)
+    scene.mouseMoveEvent(move_b)
+    rel_b = QGraphicsSceneMouseEvent(QEvent.Type.GraphicsSceneMouseRelease)
+    rel_b.setScenePos(box_center + QPointF(20.0, 12.0))
+    rel_b.setButton(Qt.MouseButton.LeftButton)
+    scene.mouseReleaseEvent(rel_b)
+    assert callout.box_rect.topLeft() == orig_box_pos + QPointF(20.0, 12.0)
+    assert len(scene.markup_items()) == 1
+
+    # 2nd Esc: deselects callout while keeping CALLOUT tool ready for another markup
+    esc2 = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    view.keyPressEvent(esc2)
     assert scene.selected_markup_items() == []
     assert scene.active_tool == ToolType.CALLOUT
 
-    # 2nd Esc: switches tool back to SELECT with nothing selected
-    esc2 = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
-    view.keyPressEvent(esc2)
+    # 3rd Esc: switches tool back to SELECT
+    esc3 = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    view.keyPressEvent(esc3)
     assert scene.active_tool == ToolType.SELECT
     assert scene.selected_markup_items() == []
+
+    # 4th Esc: scene no longer consumes Escape
+    assert scene.handle_escape() is False
+
+
+def test_textbox_rotation_handles_resize_export_and_roundtrip(qt_app) -> None:
+    import math
+    from PySide6.QtCore import Qt
+
+    scene = MarkupScene(make_test_screenshot())
+
+    callout = CalloutItem(
+        box_rect=QRectF(180.0, 40.0, 140.0, 36.0),
+        leaders=[CalloutLeader(QPointF(80.0, 80.0), QPointF(156.0, 58.0), True)],
+        text="Comment",
+        style=BUILTIN_TOOL_DEFAULTS[ToolType.CALLOUT],
+    )
+    cloud_plus = CloudPlusItem(
+        cloud_rect=QRectF(20.0, 140.0, 90.0, 60.0),
+        box_rect=QRectF(150.0, 150.0, 120.0, 36.0),
+        text="Cloud+",
+        style=BUILTIN_TOOL_DEFAULTS[ToolType.CLOUD_PLUS],
+    )
+    tb = TextBoxItem(
+        QRectF(100.0, 100.0, 140.0, 44.0),
+        text="Rotate me",
+        style=BUILTIN_TOOL_DEFAULTS[ToolType.TEXTBOX],
+    )
+    scene.addItem(callout)
+    scene.addItem(cloud_plus)
+    scene.addItem(tb)
+
+    assert all(h.id != "rotate" for h in callout.get_handles())
+    assert all(h.id != "rotate" for h in cloud_plus.get_handles())
+    assert any(h.id == "rotate" for h in tb.get_handles())
+
+    # Drag rotate handle to 90 deg (center is (170, 122), dragging straight right -> 90 deg)
+    c = tb.rect.center()
+    old_snap = tb.snapshot_geometry()
+    tb.begin_geometry_edit()
+    tb.drag_handle("rotate", QPointF(c.x() + 60.0, c.y()))
+    tb.end_geometry_edit()
+    assert abs(tb.angle - 90.0) < 0.5
+
+    # Shift-drag snaps to 15-degree increments (~41 deg -> 45 deg)
+    rad = math.radians(41.0 - 90.0)
+    tb.begin_geometry_edit()
+    tb.drag_handle(
+        "rotate",
+        QPointF(c.x() + 60.0 * math.cos(rad), c.y() + 60.0 * math.sin(rad)),
+        modifiers=Qt.KeyboardModifier.ShiftModifier,
+    )
+    tb.end_geometry_edit()
+    assert abs(tb.angle - 45.0) < 1e-6
+
+    # Undo/Redo rotation
+    new_snap = tb.snapshot_geometry()
+    scene.undo_stack.push(ModifyGeometryCommand(scene, [(tb, old_snap, new_snap)], "Rotate Text Box"))
+    assert tb.angle == 45.0
+    scene.undo_stack.undo()
+    assert tb.angle == 0.0
+    scene.undo_stack.redo()
+    assert tb.angle == 45.0
+
+    # Roundtrip and legacy dict fallback
+    restored = deserialize_item(tb.to_dict())
+    assert isinstance(restored, TextBoxItem)
+    assert restored.angle == 45.0
+
+    legacy_dict = tb.to_dict()
+    legacy_dict["geometry"].pop("angle", None)
+    legacy_item = deserialize_item(legacy_dict)
+    assert isinstance(legacy_item, TextBoxItem)
+    assert legacy_item.angle == 0.0
+
+    # Resizing a 45-degree rotated box from 'se' pins opposite 'nw' corner in scene space
+    nw_before = next(h.scene_pos for h in tb.get_handles() if h.id == "nw")
+    se_before = next(h.scene_pos for h in tb.get_handles() if h.id == "se")
+    tb.begin_geometry_edit()
+    tb.drag_handle("se", se_before + QPointF(24.0, 24.0))
+    tb.end_geometry_edit()
+    nw_after = next(h.scene_pos for h in tb.get_handles() if h.id == "nw")
+    assert math.hypot(nw_after.x() - nw_before.x(), nw_after.y() - nw_before.y()) < 0.5
+
+    # export_bounds expands for rotation and excludes the rotation stem
+    exp_b = tb.export_bounds()
+    for h in tb.get_handles():
+        if h.kind == "resize":
+            assert exp_b.contains(h.scene_pos)
+    tb.set_angle(0.0)
+    rh0 = next(h.scene_pos for h in tb.get_handles() if h.id == "rotate")
+    assert not tb.export_bounds().contains(rh0)
+
+
+def test_text_alignment_and_large_font_auto_fit(qt_app) -> None:
+    from PySide6.QtCore import Qt
+
+    st = MarkupStyle()
+    assert st.text_align == "left"
+    st.text_align = "center"
+    assert MarkupStyle.from_dict(st.to_dict()).text_align == "center"
+    st.text_align = "right"
+    assert MarkupStyle.from_dict(st.to_dict()).text_align == "right"
+
+    scene = MarkupScene(make_test_screenshot())
+    view = MarkupView(scene)
+
+    tb_style = BUILTIN_TOOL_DEFAULTS[ToolType.TEXTBOX].clone()
+    tb_style.text_align = "center"
+    tb = TextBoxItem(QRectF(40.0, 40.0, 180.0, 40.0), text="Centered", style=tb_style)
+    scene.addItem(tb)
+
+    view.start_text_edit(tb)
+    editor = view._editing_widget
+    assert editor is not None
+    assert editor.document().defaultTextOption().alignment() == Qt.AlignmentFlag.AlignHCenter
+    assert editor.textCursor().blockFormat().alignment() == Qt.AlignmentFlag.AlignHCenter
+
+    right_style = tb_style.clone()
+    right_style.text_align = "right"
+    tb.apply_style(right_style)
+    view._apply_inline_editor_style()
+    assert editor.document().defaultTextOption().alignment() == Qt.AlignmentFlag.AlignRight
+    view.commit_text_edit()
+
+    # 144 pt auto-fit on TextBox and Callout does not wrap into a tiny 2-char column
+    big_style = BUILTIN_TOOL_DEFAULTS[ToolType.TEXTBOX].clone()
+    big_style.font_size = 144
+    big_tb = TextBoxItem(QRectF(20.0, 20.0, 136.0, 26.0), text="BIG", style=big_style)
+    big_tb.auto_fit_height()
+    assert big_tb.rect.width() >= 250.0
+    assert big_tb.rect.height() >= 140.0
+
+    big_c_style = BUILTIN_TOOL_DEFAULTS[ToolType.CALLOUT].clone()
+    big_c_style.font_size = 144
+    big_c = CalloutItem(
+        QRectF(40.0, 40.0, 136.0, 26.0),
+        [CalloutLeader(QPointF(10.0, 50.0), QPointF(24.0, 50.0), True)],
+        text="HI",
+        style=big_c_style,
+    )
+    big_c.auto_fit_text_box()
+    assert big_c.box_rect.width() >= 200.0
+    assert big_c.box_rect.height() >= 140.0

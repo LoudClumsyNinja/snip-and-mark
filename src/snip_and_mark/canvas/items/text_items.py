@@ -4,7 +4,7 @@ import math
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 
 from snip_and_mark.canvas.items.base import (
@@ -30,37 +30,103 @@ class TextBoxItem(BaseMarkupItem):
         text: str = "",
         style: MarkupStyle | None = None,
         manual_width: bool = False,
+        angle: float = 0.0,
     ) -> None:
         super().__init__(style)
         self.rect: QRectF = rect.normalized()
         self.text: str = text
         self.manual_width: bool = manual_width
+        self.angle: float = self._normalize_angle(angle)
+        self._is_rotating: bool = False
         self._drag_base_rect: QRectF | None = None
         self._drag_base_handle: str | None = None
+        self._drag_base_angle: float = self.angle
+
+    @staticmethod
+    def _normalize_angle(angle: float) -> float:
+        a = float(angle) % 360.0
+        if a < 1e-6 or abs(a - 360.0) < 1e-6:
+            return 0.0
+        return a
+
+    def _to_scene_transform(
+        self,
+        rect: QRectF | None = None,
+        angle: float | None = None,
+    ) -> QTransform:
+        r = self.rect if rect is None else rect
+        ang = self.angle if angle is None else angle
+        t = QTransform()
+        if abs(ang) >= 1e-6:
+            c = r.center()
+            t.translate(c.x(), c.y())
+            t.rotate(ang)
+            t.translate(-c.x(), -c.y())
+        return t
+
+    def _to_local_point(
+        self,
+        scene_pos: QPointF,
+        rect: QRectF | None = None,
+        angle: float | None = None,
+    ) -> QPointF:
+        inv, ok = self._to_scene_transform(rect=rect, angle=angle).inverted()
+        return inv.map(scene_pos) if ok else QPointF(scene_pos)
+
+    def _rotate_handle_pos(self) -> QPointF:
+        return self._to_scene_transform().map(
+            QPointF(self.rect.center().x(), self.rect.top() - 26.0)
+        )
+
+    def set_angle(self, angle_deg: float) -> None:
+        self.prepareGeometryChange()
+        self.angle = self._normalize_angle(angle_deg)
+        self.update()
 
     def boundingRect(self) -> QRectF:
         pad = max(6.0, self.style.border_width * 0.6 + 4.0)
-        return self.rect.adjusted(-pad, -pad, pad, pad)
+        base_rect = self._to_scene_transform().mapRect(self.rect.adjusted(-pad, -pad, pad, pad))
+        if self.isSelected() or self._is_rotating:
+            rh = self._rotate_handle_pos()
+            base_rect = base_rect.united(QRectF(rh.x() - 36.0, rh.y() - 36.0, 104.0, 72.0))
+        return base_rect
 
     def export_bounds(self) -> QRectF:
         pad = self.style.border_width * 0.5 + 1.0 if self.style.show_border else 0.0
-        return self.rect.adjusted(-pad, -pad, pad, pad)
+        return self._to_scene_transform().mapRect(self.rect.adjusted(-pad, -pad, pad, pad))
 
     def shape(self) -> QPainterPath:
         path = QPainterPath()
         path.addRect(self.rect)
-        return path
+        return self._to_scene_transform().map(path)
 
     def get_handles(self) -> list[HandleSpec]:
-        return make_rect_handles(self.rect)
+        t = self._to_scene_transform()
+        handles = [
+            HandleSpec(s.id, t.map(s.scene_pos), s.kind, s.cursor)
+            for s in make_rect_handles(self.rect)
+        ]
+        handles.append(
+            HandleSpec(
+                "rotate",
+                self._rotate_handle_pos(),
+                "rotate",
+                Qt.CursorShape.OpenHandCursor,
+            )
+        )
+        return handles
 
     def begin_geometry_edit(self) -> None:
         self._drag_base_rect = QRectF(self.rect)
         self._drag_base_handle = None
+        self._drag_base_angle = self.angle
 
     def end_geometry_edit(self) -> None:
+        self.prepareGeometryChange()
+        self._is_rotating = False
         self._drag_base_rect = None
         self._drag_base_handle = None
+        self.update()
 
     def drag_handle(
         self,
@@ -69,6 +135,16 @@ class TextBoxItem(BaseMarkupItem):
         modifiers: Qt.KeyboardModifiers = Qt.KeyboardModifier.NoModifier,
     ) -> None:
         self.prepareGeometryChange()
+        if handle_id == "rotate":
+            self._is_rotating = True
+            c = self.rect.center()
+            raw_deg = math.degrees(math.atan2(scene_pos.y() - c.y(), scene_pos.x() - c.x())) + 90.0
+            if modifiers & Qt.KeyboardModifier.ShiftModifier:
+                raw_deg = round(raw_deg / 15.0) * 15.0
+            self.angle = self._normalize_angle(raw_deg)
+            self.update()
+            return
+
         if self._drag_base_rect is not None:
             if self._drag_base_handle is None:
                 self._drag_base_handle = handle_id
@@ -78,15 +154,22 @@ class TextBoxItem(BaseMarkupItem):
             base = self._drag_base_rect
         else:
             base = self.rect
-        self.rect = resize_text_box_with_wrap_guard(
+        local_pos = self._to_local_point(scene_pos, rect=base, angle=self.angle)
+        new_local = resize_text_box_with_wrap_guard(
             base,
             handle_id,
-            scene_pos,
+            local_pos,
             self.text,
             build_qfont(self.style),
             TEXT_PAD_X,
             TEXT_PAD_Y,
         )
+        if abs(self.angle) >= 1e-6:
+            target_center = self._to_scene_transform(rect=base, angle=self.angle).map(
+                new_local.center()
+            )
+            new_local.moveCenter(target_center)
+        self.rect = new_local
         self.manual_width = True
         self.update()
 
@@ -97,6 +180,7 @@ class TextBoxItem(BaseMarkupItem):
 
     def auto_fit_height(self) -> None:
         self.prepareGeometryChange()
+        old_center = self.rect.center()
         font = build_qfont(self.style)
         if self.manual_width:
             sz = compute_wrapped_text_size(
@@ -114,7 +198,7 @@ class TextBoxItem(BaseMarkupItem):
             sz = compute_wrapped_text_size(
                 self.text,
                 font,
-                max_auto_width=320.0,
+                max_auto_width=max(320.0, float(self.style.font_size) * 10.0),
                 min_w=max(90.0, self.rect.width()),
                 min_h=24.0,
                 pad_x=TEXT_PAD_X,
@@ -122,9 +206,12 @@ class TextBoxItem(BaseMarkupItem):
             )
             self.rect.setWidth(max(self.rect.width(), sz.width()))
             self.rect.setHeight(max(24.0, sz.height()))
+        if abs(self.angle) >= 1e-6:
+            self.rect.moveCenter(old_center)
         self.update()
 
     def autosize_to_text(self) -> bool:
+        old_center = self.rect.center()
         sz = compute_tight_text_size(
             self.text,
             build_qfont(self.style),
@@ -134,6 +221,8 @@ class TextBoxItem(BaseMarkupItem):
         )
         self.prepareGeometryChange()
         self.rect = QRectF(self.rect.left(), self.rect.top(), sz.width(), sz.height())
+        if abs(self.angle) >= 1e-6:
+            self.rect.moveCenter(old_center)
         self.manual_width = True
         self.update()
         return True
@@ -159,6 +248,7 @@ class TextBoxItem(BaseMarkupItem):
         return {
             "rect": [self.rect.x(), self.rect.y(), self.rect.width(), self.rect.height()],
             "manual_width": self.manual_width,
+            "angle": float(self.angle),
         }
 
     def restore_geometry(self, state: dict[str, Any]) -> None:
@@ -166,6 +256,8 @@ class TextBoxItem(BaseMarkupItem):
         x, y, w, h = state["rect"]
         self.rect = QRectF(x, y, w, h).normalized()
         self.manual_width = bool(state.get("manual_width", False))
+        self.angle = self._normalize_angle(state.get("angle", 0.0))
+        self._is_rotating = False
         self._drag_base_rect = None
         self._drag_base_handle = None
         self.update()
@@ -176,6 +268,17 @@ class TextBoxItem(BaseMarkupItem):
         option: QStyleOptionGraphicsItem,
         widget: QWidget | None = None,
     ) -> None:
+        sc = self.scene()
+        is_exporting = bool(getattr(sc, "is_exporting", False)) if sc else False
+        apply_rot = abs(self.angle) >= 1e-6 and not self._is_editing_text
+
+        painter.save()
+        if apply_rot:
+            c = self.rect.center()
+            painter.translate(c.x(), c.y())
+            painter.rotate(self.angle)
+            painter.translate(-c.x(), -c.y())
+
         path = QPainterPath()
         path.addRoundedRect(self.rect, 3.0, 3.0)
         self.paint_styled_path(painter, path)
@@ -188,6 +291,38 @@ class TextBoxItem(BaseMarkupItem):
             placeholder="Text...",
         )
         self.paint_selection_outline(painter, self.rect)
+        painter.restore()
+
+        if self.isSelected() and not is_exporting and not self._is_editing_text:
+            top_mid = self._to_scene_transform().map(QPointF(self.rect.center().x(), self.rect.top()))
+            rh = self._rotate_handle_pos()
+            painter.save()
+            stem_pen = QPen(QColor("#0EA5E9"), 1.25)
+            stem_pen.setCosmetic(True)
+            painter.setPen(stem_pen)
+            painter.drawLine(top_mid, rh)
+            painter.restore()
+
+        if self._is_rotating and not is_exporting:
+            rh = self._rotate_handle_pos()
+            disp = round(self.angle)
+            if disp > 180:
+                disp -= 360
+            label = f"{disp}°"
+            painter.save()
+            font = QFont("Segoe UI", 8)
+            font.setBold(True)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            bw = max(32.0, fm.horizontalAdvance(label) + 12.0)
+            bh = fm.height() + 6.0
+            badge = QRectF(rh.x() + 12.0, rh.y() - bh - 4.0, bw, bh)
+            painter.setPen(QPen(QColor("#0EA5E9"), 1.0))
+            painter.setBrush(QColor(17, 24, 39, 230))
+            painter.drawRoundedRect(badge, 4.0, 4.0)
+            painter.setPen(QColor("#F9FAFB"))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
+            painter.restore()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -208,6 +343,7 @@ class TextBoxItem(BaseMarkupItem):
             text=str(data.get("text", "")),
             style=style,
             manual_width=bool(geom.get("manual_width", False)),
+            angle=float(geom.get("angle", 0.0)),
         )
         item.setZValue(float(data.get("z", 0.0)))
         return item

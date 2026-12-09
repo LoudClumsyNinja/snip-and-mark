@@ -11,6 +11,8 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QShortcut,
+    QTextBlockFormat,
+    QTextCursor,
     QTextOption,
     QWheelEvent,
 )
@@ -24,8 +26,13 @@ from PySide6.QtWidgets import (
 )
 
 from snip_and_mark.canvas.commands import ModifyGeometryCommand, ModifyTextCommand
-from snip_and_mark.canvas.items import BaseMarkupItem, CalloutItem, SequencePinItem
-from snip_and_mark.canvas.items.base import TEXT_PAD_X, TEXT_PAD_Y, build_qfont
+from snip_and_mark.canvas.items import BaseMarkupItem, CalloutItem, SequencePinItem, TextBoxItem
+from snip_and_mark.canvas.items.base import (
+    TEXT_PAD_X,
+    TEXT_PAD_Y,
+    build_qfont,
+    qt_alignment_from_style,
+)
 from snip_and_mark.canvas.scene import MarkupScene
 from snip_and_mark.config.style import TOOL_DISPLAY_NAMES, TOOL_SHORTCUTS, ToolType
 
@@ -247,7 +254,7 @@ class MarkupView(QGraphicsView):
             editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
             editor.selectAll()
             editor.commit_requested.connect(self.commit_text_edit)
-            editor.cancel_requested.connect(lambda: self.commit_text_edit(clear_selection=True))
+            editor.cancel_requested.connect(self.commit_text_edit)
             self._editing_widget = editor
         else:
             editor = _InlinePlainTextEdit(self.viewport())
@@ -260,7 +267,7 @@ class MarkupView(QGraphicsView):
             editor.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
             editor.textChanged.connect(self._on_inline_text_changed)
             editor.commit_requested.connect(self.commit_text_edit)
-            editor.cancel_requested.connect(lambda: self.commit_text_edit(clear_selection=True))
+            editor.cancel_requested.connect(self.commit_text_edit)
             editor.autosize_requested.connect(self.autosize_selected_text_boxes)
             self._editing_widget = editor
 
@@ -327,6 +334,21 @@ class MarkupView(QGraphicsView):
                 f" padding: {pad_y}px {pad_x}px;"
                 f"}}"
             )
+            align = qt_alignment_from_style(item.style)
+            doc = widget.document()
+            opt = doc.defaultTextOption()
+            opt.setAlignment(align)
+            opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+            doc.setDefaultTextOption(opt)
+            widget.blockSignals(True)
+            try:
+                cur = QTextCursor(doc)
+                cur.select(QTextCursor.SelectionType.Document)
+                fmt = QTextBlockFormat()
+                fmt.setAlignment(align)
+                cur.mergeBlockFormat(fmt)
+            finally:
+                widget.blockSignals(False)
 
     def _on_inline_text_changed(self) -> None:
         if self._editing_item is None or not isinstance(self._editing_widget, _InlinePlainTextEdit):
@@ -431,6 +453,11 @@ class MarkupView(QGraphicsView):
                 sc.on_scene_mutated()
             if clear_selection:
                 sc.clearSelection()
+            else:
+                if not item.isSelected():
+                    sc.clearSelection()
+                    item.setSelected(True)
+                sc.refresh_handles()
             self.setFocus()
             self.editing_text_changed.emit(False)
         finally:
@@ -483,6 +510,27 @@ class MarkupView(QGraphicsView):
         if any(it.supports_text() and not isinstance(it, SequencePinItem) for it in selected):
             act_fit = menu.addAction("Fit Box to Text\tAlt+Z")
             act_fit.triggered.connect(self.autosize_selected_text_boxes)
+
+        if len(selected) == 1 and isinstance(primary, TextBoxItem):
+            def _rotate_to(new_angle: float, label: str) -> None:
+                old_g = primary.snapshot_geometry()
+                primary.set_angle(new_angle)
+                new_g = primary.snapshot_geometry()
+                if new_g != old_g:
+                    sc.undo_stack.push(
+                        ModifyGeometryCommand(sc, [(primary, old_g, new_g)], label)
+                    )
+
+            menu.addAction("Rotate 90° CW").triggered.connect(
+                lambda: _rotate_to(primary.angle + 90.0, "Rotate Text Box 90° CW")
+            )
+            menu.addAction("Rotate 90° CCW").triggered.connect(
+                lambda: _rotate_to(primary.angle - 90.0, "Rotate Text Box 90° CCW")
+            )
+            if abs(primary.angle) >= 1e-6:
+                menu.addAction("Reset Rotation (0°)").triggered.connect(
+                    lambda: _rotate_to(0.0, "Reset Text Box Rotation")
+                )
 
         if len(selected) == 1 and isinstance(primary, CalloutItem):
             act_add_leader = menu.addAction("Add Leader Arrow")

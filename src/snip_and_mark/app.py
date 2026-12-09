@@ -156,6 +156,7 @@ class SnipAndMarkApp:
         self.snip_controller = SnipSessionController(settings=self.settings)
         self.hotkey_mgr = GlobalHotkeyManager()
         self._pins: list[PinWindow] = []
+        self._editing_pin_origin: tuple[QPoint, float] | None = None
         self._editor_was_visible: bool = False
         self._pending_snip: bool = False
 
@@ -188,7 +189,7 @@ class SnipAndMarkApp:
             ed.load_captured_image(make_welcome_canvas(self.settings.hotkey))
             ed.hide()
             ed.new_snip_requested.connect(self.start_snip)
-            ed.pin_requested.connect(self._create_pin)
+            ed.pin_requested.connect(self._on_editor_pin_requested)
             ed.settings_requested.connect(self.open_settings)
             ed.help_action_requested.connect(self.open_support_action)
             self._editor = ed
@@ -329,12 +330,14 @@ class SnipAndMarkApp:
         ed.activateWindow()
 
     def _paste_and_show(self) -> None:
+        self._editing_pin_origin = None
         self.show_editor()
         self._get_editor().paste_from_clipboard()
 
     def start_snip(self) -> None:
         if self._pending_snip or self.snip_controller.is_active():
             return
+        self._editing_pin_origin = None
         self._pending_snip = True
         self._editor_was_visible = self._editor is not None and self._editor.isVisible()
         if self._editor_was_visible and self._editor is not None:
@@ -403,6 +406,14 @@ class SnipAndMarkApp:
         if self._editor_was_visible:
             self.show_editor()
 
+    def _on_editor_pin_requested(self, image: QImage, doc_state: dict[str, Any]) -> None:
+        origin = self._editing_pin_origin
+        self._editing_pin_origin = None
+        if origin is not None:
+            self._create_pin(image, doc_state, pos=origin[0], dpr=origin[1])
+        else:
+            self._create_pin(image, doc_state, pos=None)
+
     def _create_pin(
         self,
         image: QImage,
@@ -418,7 +429,10 @@ class SnipAndMarkApp:
         if pos is not None:
             pin.move(pos)
         else:
-            screen = self.qt_app.primaryScreen()
+            screen = (
+                (self._editor.screen() if self._editor is not None else None)
+                or self.qt_app.primaryScreen()
+            )
             if screen is not None:
                 avail = screen.availableGeometry()
                 offset = (len(self._pins) - 1) * 24
@@ -426,9 +440,12 @@ class SnipAndMarkApp:
                 y = avail.center().y() - pin.height() // 2 + offset
                 pin.move(x, y)
         pin.show()
+        if pos is not None and pin.pos() != pos:
+            pin.move(pos)
         pin.raise_()
 
     def _on_pin_edit_requested(self, pin: PinWindow) -> None:
+        self._editing_pin_origin = (QPoint(pin.pos()), float(pin._initial_dpr))
         doc = pin.document_state
         pin.close()
         self._get_editor().load_document(doc)

@@ -204,6 +204,67 @@ def capture_all_screens() -> list[CapturedScreen]:
     return results
 
 
+def _match_win32_monitor_to_screen(
+    phys_r: QRect,
+    device_name: str,
+    screens: list[CapturedScreen],
+    used_indices: set[int],
+) -> tuple[int, CapturedScreen] | None:
+    """Match a Win32 monitor rect/device to a unique CapturedScreen."""
+    def _screen_meta(sc: CapturedScreen) -> tuple[str, float]:
+        name = sc.screen.name() if sc.screen is not None and hasattr(sc.screen, "name") else ""
+        if sc.screen is not None and hasattr(sc.screen, "devicePixelRatio"):
+            dpr = max(0.25, float(sc.screen.devicePixelRatio()))
+        else:
+            dpr = max(0.25, float(sc.dpr))
+        return name, dpr
+
+    def _size_matches(sc: CapturedScreen, sc_dpr: float) -> bool:
+        return (
+            abs(round(sc.geometry.width() * sc_dpr) - phys_r.width()) <= 2
+            and abs(round(sc.geometry.height() * sc_dpr) - phys_r.height()) <= 2
+        )
+
+    # 1. Exact origin + native pixel size match (disambiguates identical monitors)
+    for idx, sc in enumerate(screens):
+        if idx in used_indices:
+            continue
+        _, sc_dpr = _screen_meta(sc)
+        if (
+            abs(sc.geometry.left() - phys_r.left()) <= 2
+            and abs(sc.geometry.top() - phys_r.top()) <= 2
+            and _size_matches(sc, sc_dpr)
+        ):
+            return idx, sc
+
+    # 2. Exact OS device name match (e.g. \\.\DISPLAY1)
+    if device_name:
+        for idx, sc in enumerate(screens):
+            if idx in used_indices:
+                continue
+            sc_name, _ = _screen_meta(sc)
+            if sc_name == device_name:
+                return idx, sc
+
+    # 3. Nearest unused screen with matching native pixel size
+    best_idx: int | None = None
+    best_dist: int | None = None
+    for idx, sc in enumerate(screens):
+        if idx in used_indices:
+            continue
+        _, sc_dpr = _screen_meta(sc)
+        if _size_matches(sc, sc_dpr):
+            dx = sc.geometry.left() - phys_r.left()
+            dy = sc.geometry.top() - phys_r.top()
+            dist = dx * dx + dy * dy
+            if best_dist is None or dist < best_dist:
+                best_dist = dist
+                best_idx = idx
+    if best_idx is not None:
+        return best_idx, screens[best_idx]
+    return None
+
+
 def _enumerate_win32_monitors(
     logical_vrect: QRect,
     phys_virtual_rect: QRect,
@@ -253,17 +314,12 @@ def _enumerate_win32_monitors(
         ]
         user32.EnumDisplayMonitors.restype = ctypes.wintypes.BOOL
 
-        by_name: dict[str, CapturedScreen] = {}
-        for sc in screens:
-            name = sc.screen.name() if hasattr(sc.screen, "name") else ""
-            if name:
-                by_name[name] = sc
-
         sx = logical_vrect.width() / float(phys_virtual_rect.width())
         sy = logical_vrect.height() / float(phys_virtual_rect.height())
         ox = phys_virtual_rect.left()
         oy = phys_virtual_rect.top()
         results: list[MonitorGeometryInfo] = []
+        used_indices: set[int] = set()
 
         def _cb(hmon, _hdc, _lprect, _lparam):
             info = MONITORINFOEXW()
@@ -291,22 +347,18 @@ def _enumerate_win32_monitors(
                     if dpix.value > 0:
                         mon_dpr = float(dpix.value) / 96.0
 
-            matched_sc = by_name.get(info.szDevice)
-            if matched_sc is None:
-                # Fallback match by native pixel size
-                for sc in screens:
-                    sc_dpr = max(0.25, float(sc.screen.devicePixelRatio()))
-                    if (
-                        abs(round(sc.geometry.width() * sc_dpr) - pw) <= 2
-                        and abs(round(sc.geometry.height() * sc_dpr) - ph) <= 2
-                    ):
-                        matched_sc = sc
-                        break
+            matched = _match_win32_monitor_to_screen(phys_r, info.szDevice, screens, used_indices)
+            matched_sc: CapturedScreen | None = None
+            if matched is not None:
+                m_idx, matched_sc = matched
+                used_indices.add(m_idx)
 
             if matched_sc is not None:
                 qt_rect = QRect(matched_sc.geometry)
-                if mon_dpr <= 0.0:
+                if mon_dpr <= 0.0 and matched_sc.screen is not None:
                     mon_dpr = max(0.25, float(matched_sc.screen.devicePixelRatio()))
+                elif mon_dpr <= 0.0:
+                    mon_dpr = max(0.25, float(matched_sc.dpr))
             else:
                 if mon_dpr <= 0.0:
                     primary = QGuiApplication.primaryScreen()

@@ -107,6 +107,33 @@ def test_help_menu_button_actions_and_inline_toolbar() -> None:
     assert screen.contains(QRect(p_pos, QSize(680, 42)))
 
 
+def test_crisp_compact_toolbar_and_native_dpr_icons() -> None:
+    from PySide6.QtCore import QSize
+    from snip_and_mark.ui.icons import make_tool_icon
+
+    _ensure_app()
+    tb = InlineToolBar()
+    assert tb.height() == 32
+    for btn in tb._tool_buttons.values():
+        assert btn.size() == QSize(26, 26)
+    for b in (tb.btn_undo, tb.btn_redo, tb.btn_pin, tb.btn_save, tb.btn_copy, tb.btn_cancel, tb.btn_help):
+        assert b.size() == QSize(26, 26)
+    assert tb.btn_cancel.icon().isNull() is False
+    assert tb.btn_cancel.toolTip() == "Discard Snip"
+    tb.close()
+
+    floating = PropertiesBar(draggable=True)
+    docked = PropertiesBar()
+    assert floating.height() == 36
+    assert docked.height() == 44
+    floating.close()
+    docked.close()
+
+    pm = make_tool_icon("callout", logical_size=16).pixmap(QSize(16, 16), 1.25)
+    assert pm.size() == QSize(20, 20)
+    assert pm.devicePixelRatio() == 1.25
+
+
 def test_support_and_donate_dialogs(tmp_path: Path, monkeypatch) -> None:
     _ensure_app()
     monkeypatch.setenv("APPDATA", str(tmp_path))
@@ -383,3 +410,65 @@ def test_logging_handles_unwritable_dir(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(Path, "mkdir", _fail_mkdir)
     res = setup_logging(bad_dir)
     assert res == bad_dir / "app.log"
+
+
+def test_properties_bar_text_align_and_max_font_144() -> None:
+    from snip_and_mark.config.style import MarkupStyle, ToolType
+
+    _ensure_app()
+    props = PropertiesBar()
+    assert props.spin_font_size.maximum() == 144
+    props.spin_font_size.setValue(144)
+    assert props.spin_font_size.value() == 144
+
+    emitted: list[MarkupStyle] = []
+    props.style_edited.connect(emitted.append)
+
+    for tool in (ToolType.TEXTBOX, ToolType.CALLOUT, ToolType.CLOUD_PLUS):
+        props.set_context(tool, MarkupStyle(), selected_mode=False)
+        assert props.align_group_widget.isVisibleTo(props) is True
+
+    props.set_context(ToolType.SEQUENCE, MarkupStyle(), selected_mode=False)
+    assert props.align_group_widget.isVisibleTo(props) is False
+
+    props.set_context(ToolType.TEXTBOX, MarkupStyle(text_align="left"), selected_mode=True)
+    props.btn_align_center.click()
+    assert emitted[-1].text_align == "center"
+    props.btn_align_right.click()
+    assert emitted[-1].text_align == "right"
+    props.close()
+
+
+def test_printscreen_hint_and_startup_checkbox_ampersand(tmp_path: Path, monkeypatch) -> None:
+    _ensure_app()
+    opened_urls: list[str] = []
+    monkeypatch.setattr(
+        QDesktopServices,
+        "openUrl",
+        staticmethod(lambda url: opened_urls.append(url.toString()) or True),
+    )
+    settings = SettingsManager(tmp_path / "settings.json")
+
+    for dlg_cls, dlg_mod in ((SettingsDialog, settings_dialog), (WelcomeDialog, welcome_dialog)):
+        # Windows reserves PrintScreen -> hint appears only for the PrintScreen hotkey
+        monkeypatch.setattr(dlg_mod, "is_windows_printscreen_snipping_enabled", lambda: True)
+        dlg = dlg_cls(settings)
+        assert "Snip && Mark" in dlg.chk_startup.text()
+        assert dlg.printscreen_hint_widget.isVisibleTo(dlg) is False
+
+        dlg.edit_hotkey.setText("PrintScreen")
+        assert dlg.printscreen_hint_widget.isVisibleTo(dlg) is True
+        opened_urls.clear()
+        dlg.btn_printscreen_settings.click()
+        assert opened_urls == ["ms-settings:easeofaccess-keyboard"]
+
+        dlg.edit_hotkey.setText("Ctrl+Alt+A")
+        assert dlg.printscreen_hint_widget.isVisibleTo(dlg) is False
+        dlg.close()
+
+        # Windows capture-on-PrintScreen already disabled -> hint stays hidden
+        monkeypatch.setattr(dlg_mod, "is_windows_printscreen_snipping_enabled", lambda: False)
+        dlg2 = dlg_cls(settings)
+        dlg2.edit_hotkey.setText("PrintScreen")
+        assert dlg2.printscreen_hint_widget.isVisibleTo(dlg2) is False
+        dlg2.close()

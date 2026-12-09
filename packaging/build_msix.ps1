@@ -43,4 +43,7 @@ Copy-Item -Force "$Root\packaging\msix\AppxManifest.xml" "$StageDir\AppxManifest
 Copy-Item -Recurse -Force "$Root\packaging\msix\Assets" "$StageDir\Assets"
 
 & $MakeAppx pack /d $StageDir /p $OutMsix /o
+if ($LASTEXITCODE -ne 0) {
+    throw "makeappx.exe failed with exit code $LASTEXITCODE"
+}
 Write-Host "Built unsigned MSIX package (for Partner Center Store cloud signing): $OutMsix"

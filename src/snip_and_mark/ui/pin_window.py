@@ -42,8 +42,9 @@ class PinWindow(QWidget):
         self.pixmap: QPixmap = QPixmap.fromImage(self.image)
         self.document_state: dict[str, Any] = document_state
         self.settings = settings
-        self._base_w: float = max(40.0, self.image.width() / max(0.25, float(initial_dpr)))
-        self._base_h: float = max(40.0, self.image.height() / max(0.25, float(initial_dpr)))
+        self._initial_dpr: float = max(0.25, float(initial_dpr))
+        self._base_w: float = max(40.0, self.image.width() / self._initial_dpr)
+        self._base_h: float = max(40.0, self.image.height() / self._initial_dpr)
 
         self._scale_factor: float = 1.0
         self._opacity_val: float = 1.0
@@ -75,9 +76,9 @@ class PinWindow(QWidget):
 
     def _apply_scale(self, factor: float) -> None:
         old_center = self.frameGeometry().center()
-        self._scale_factor = max(0.25, min(4.0, factor))
-        w = max(40, round(self._base_w * self._scale_factor))
-        h = max(40, round(self._base_h * self._scale_factor))
+        self._scale_factor = max(0.10, min(4.0, factor))
+        w = max(24, round(self._base_w * self._scale_factor))
+        h = max(24, round(self._base_h * self._scale_factor))
         self.resize(w, h)
         self.move(old_center.x() - w // 2, old_center.y() - h // 2)
         self._show_hud(f"{round(self._scale_factor * 100)}%")

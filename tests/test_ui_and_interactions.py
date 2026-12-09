@@ -171,14 +171,25 @@ def test_compute_inline_bar_positions_best_fit() -> None:
     assert screen.contains(QRect(t_pos, tools_sz))
     assert screen.contains(QRect(p_pos, props_sz))
 
-    # 2. Snip close to bottom edge -> Tools flips above, Properties stays in-bounds
+    # 2. Snip close to bottom edge -> Tools flips above, Properties stacks above Tools (not covering snip)
     bot_sel = QRect(400, 760, 500, 300)  # bottom = 1059
     t_pos_b, p_pos_b = compute_inline_bar_positions(screen, bot_sel, tools_sz, props_sz)
     assert t_pos_b.y() + tools_sz.height() < bot_sel.top()
+    assert p_pos_b.y() + props_sz.height() <= t_pos_b.y()
+    assert not QRect(p_pos_b, props_sz).intersects(bot_sel)
     assert screen.contains(QRect(t_pos_b, tools_sz))
     assert screen.contains(QRect(p_pos_b, props_sz))
 
-    # 3. Full-screen snip -> both dock inside screen without overlapping
+    # 3. Snip close to top edge -> Tools below, Properties stacks below Tools (not covering snip)
+    top_sel = QRect(400, 20, 500, 300)
+    t_pos_t, p_pos_t = compute_inline_bar_positions(screen, top_sel, tools_sz, props_sz)
+    assert t_pos_t.y() > top_sel.bottom()
+    assert p_pos_t.y() >= t_pos_t.y() + tools_sz.height()
+    assert not QRect(p_pos_t, props_sz).intersects(top_sel)
+    assert screen.contains(QRect(t_pos_t, tools_sz))
+    assert screen.contains(QRect(p_pos_t, props_sz))
+
+    # 4. Full-screen snip -> both dock inside screen without overlapping
     t_pos_f, p_pos_f = compute_inline_bar_positions(screen, screen, tools_sz, props_sz)
     t_rect_f = QRect(t_pos_f, tools_sz)
     p_rect_f = QRect(p_pos_f, props_sz)
@@ -203,7 +214,26 @@ def test_pin_window_dpr_and_centered_zoom() -> None:
     new_center = pin.frameGeometry().center()
     assert abs(new_center.x() - orig_center.x()) <= 1
     assert abs(new_center.y() - orig_center.y()) <= 1
+
+    pre_min_center = pin.frameGeometry().center()
+    pin._apply_scale(0.05)
+    assert pin._scale_factor == 0.10
+    assert pin.width() == 24
+    assert pin.height() == 24
+    min_center = pin.frameGeometry().center()
+    assert abs(min_center.x() - pre_min_center.x()) <= 1
+    assert abs(min_center.y() - pre_min_center.y()) <= 1
     pin.close()
+
+    # Larger pin scales cleanly down to exact 10% dimensions
+    big_img = QImage(800, 600, QImage.Format.Format_ARGB32_Premultiplied)
+    big_img.fill(QColor("#FFFFFF"))
+    big_pin = PinWindow(big_img, {"base_image": big_img, "items": []}, initial_dpr=2.0)
+    big_pin._apply_scale(0.05)
+    assert big_pin._scale_factor == 0.10
+    assert big_pin.width() == 40
+    assert big_pin.height() == 30
+    big_pin.close()
 
 
 def test_overlay_mode_scene_export() -> None:
@@ -437,5 +467,430 @@ def test_overlay_help_menu_guard_prompts_only_with_markups(monkeypatch) -> None:
     assert ctrl.is_active() is False
 
 
+def test_inline_bars_draggable_and_preserve_position_in_overlay() -> None:
+    from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
+    from PySide6.QtGui import QMouseEvent, QPixmap
+    from snip_and_mark.capture.screen_capture import CapturedDesktop, MonitorGeometryInfo
+    from snip_and_mark.capture.snip_overlay import ScreenSnipOverlay, SnipSessionController
+    from snip_and_mark.config.style import ToolType
+    from snip_and_mark.ui.inline_toolbar import InlineToolBar, compute_inline_bar_positions
+    from snip_and_mark.ui.properties_bar import PropertiesBar
+
+    _ensure_app()
+
+    # 1. Docked PropertiesBar has no grip; floating PropertiesBar(draggable=True) and InlineToolBar do
+    docked_props = PropertiesBar()
+    assert docked_props._drag_grip is None
+    docked_props.close()
+
+    floating_props = PropertiesBar(draggable=True)
+    assert floating_props._drag_grip is not None
+    assert floating_props._drag_grip.focusPolicy() == Qt.FocusPolicy.NoFocus
+    floating_props.close()
+
+    inline_tools = InlineToolBar()
+    assert inline_tools._drag_grip is not None
+    assert inline_tools._drag_grip.focusPolicy() == Qt.FocusPolicy.NoFocus
+    inline_tools.close()
+
+    # 2. Drag both bars via their grip handles inside an active overlay
+    pix = QPixmap(1920, 1080)
+    pix.fill(QColor("#FFFFFF"))
+    captured = CapturedDesktop(
+        virtual_rect=QRect(0, 0, 1920, 1080),
+        dpr=1.0,
+        pixmap=pix,
+        screen_rects=[QRect(0, 0, 1920, 1080)],
+        window_rects=[],
+    )
+    ctrl = SnipSessionController()
+    ctrl._active = True
+    overlay = ScreenSnipOverlay(captured, ctrl)
+    ctrl._overlay = overlay
+    try:
+        overlay._enter_annotating_mode(QRect(150, 250, 750, 300))
+        tools = overlay._tools_bar
+        props = overlay._props_bar
+        assert tools is not None and props is not None
+        assert props._drag_grip is not None
+
+        def _drag_grip(grip, delta: QPoint) -> None:
+            local_start = QPointF(grip.width() / 2.0, grip.height() / 2.0)
+            g_start = QPointF(grip.mapToGlobal(local_start.toPoint()))
+            g_end = g_start + QPointF(delta)
+            grip.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    local_start,
+                    g_start,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            grip.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    local_start + QPointF(delta),
+                    g_end,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            grip.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    local_start + QPointF(delta),
+                    g_end,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+
+        orig_props_pos = props.pos()
+        _drag_grip(props._drag_grip, QPoint(80, 120))
+        assert overlay._props_bar_user_moved is True
+        assert props.pos() == orig_props_pos + QPoint(80, 120)
+
+        orig_tools_pos = tools.pos()
+        _drag_grip(tools._drag_grip, QPoint(-60, -90))
+        assert overlay._tools_bar_user_moved is True
+        assert tools.pos() == orig_tools_pos + QPoint(-60, -90)
+
+        moved_props_pos = props.pos()
+        moved_tools_pos = tools.pos()
+
+        # 3. Switching tools widens PropertiesBar but preserves user-moved coordinates
+        assert overlay._scene is not None
+        overlay._scene.set_active_tool(ToolType.CALLOUT)
+        assert overlay._props_bar_user_moved is True
+        assert overlay._tools_bar_user_moved is True
+        assert props.pos() == moved_props_pos
+        assert tools.pos() == moved_tools_pos
+        assert overlay.rect().contains(props.geometry())
+        assert overlay.rect().contains(tools.geometry())
+
+        # 4. Double-clicking PropertiesBar grip resets only PropertiesBar back to auto position
+        local_pt = QPointF(props._drag_grip.width() / 2.0, props._drag_grip.height() / 2.0)
+        g_pt = QPointF(props._drag_grip.mapToGlobal(local_pt.toPoint()))
+        props._drag_grip.mouseDoubleClickEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonDblClick,
+                local_pt,
+                g_pt,
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        assert overlay._props_bar_user_moved is False
+        assert overlay._tools_bar_user_moved is True
+        assert tools.pos() == moved_tools_pos
+        _, expected_auto_props = compute_inline_bar_positions(
+            overlay.rect(),
+            overlay._locked_sel,
+            tools.size(),
+            props.size(),
+        )
+        assert props.pos() == expected_auto_props
+    finally:
+        overlay.close()
+
+    # 5. Multi-monitor asymmetric clamping: smooth seam crossing, no dead-void drops
+    m1 = MonitorGeometryInfo(
+        phys_rect=QRect(0, 0, 800, 600),
+        local_rect=QRect(0, 0, 800, 600),
+        qt_rect=QRect(0, 0, 800, 600),
+        dpr=1.0,
+    )
+    m2 = MonitorGeometryInfo(
+        phys_rect=QRect(800, 0, 800, 400),
+        local_rect=QRect(800, 0, 800, 400),
+        qt_rect=QRect(800, 0, 800, 400),
+        dpr=1.0,
+    )
+    dual_pix = QPixmap(1600, 600)
+    dual_pix.fill(QColor("#112233"))
+    dual_cap = CapturedDesktop(
+        virtual_rect=QRect(0, 0, 1600, 600),
+        dpr=1.0,
+        pixmap=dual_pix,
+        screen_rects=[m1.local_rect, m2.local_rect],
+        window_rects=[],
+        phys_virtual_rect=QRect(0, 0, 1600, 600),
+        monitors=[m1, m2],
+    )
+    ctrl2 = SnipSessionController()
+    ctrl2._active = True
+    dual_overlay = ScreenSnipOverlay(dual_cap, ctrl2)
+    ctrl2._overlay = dual_overlay
+    try:
+        bar_sz = QSize(300, 40)
+        # Seam crossing between m1 and m2 stays allowed
+        seam_pos = dual_overlay._clamp_bar_drag_pos(QPoint(700, 100), bar_sz, QPoint(780, 120))
+        assert seam_pos == QPoint(700, 100)
+
+        # Dragging into dead void below m2 (y=520) clamps back into m2 rather than landing in dead space
+        void_pos = dual_overlay._clamp_bar_drag_pos(QPoint(900, 520), bar_sz, QPoint(950, 540))
+        assert void_pos.y() + bar_sz.height() <= m2.local_rect.bottom() - 3
+        assert m2.local_rect.contains(QRect(void_pos, bar_sz).center())
+    finally:
+        dual_overlay.close()
 
 
+def test_overlay_progressive_escape_copies_to_clipboard_on_final_esc() -> None:
+    from PySide6.QtCore import QEvent, QRect, QRectF, Qt
+    from PySide6.QtGui import QKeyEvent, QPixmap
+    from snip_and_mark.canvas.items import TextBoxItem
+    from snip_and_mark.capture.screen_capture import CapturedDesktop
+    from snip_and_mark.capture.snip_overlay import ScreenSnipOverlay, SnipSessionController
+    from snip_and_mark.config.style import BUILTIN_TOOL_DEFAULTS, ToolType
+
+    app = _ensure_app()
+    pix = QPixmap(480, 320)
+    pix.fill(QColor("#FFFFFF"))
+    captured = CapturedDesktop(
+        virtual_rect=QRect(0, 0, 480, 320),
+        dpr=1.0,
+        pixmap=pix,
+        screen_rects=[QRect(0, 0, 480, 320)],
+        window_rects=[],
+    )
+
+    # 1. Selecting phase Esc still cancels without copying
+    ctrl_sel = SnipSessionController()
+    ctrl_sel._active = True
+    copied_sel: list[QImage] = []
+    cancelled_sel: list[bool] = []
+    ctrl_sel.copied.connect(copied_sel.append)
+    ctrl_sel.cancelled.connect(lambda: cancelled_sel.append(True))
+    ov_sel = ScreenSnipOverlay(captured, ctrl_sel)
+    ctrl_sel._overlay = ov_sel
+    app.sendEvent(ov_sel, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+    assert cancelled_sel == [True]
+    assert copied_sel == []
+    assert ctrl_sel.is_active() is False
+
+    # 2. Annotating phase: 4-step progressive Esc from inline text editing -> final Esc copies & exits
+    ctrl = SnipSessionController()
+    ctrl._active = True
+    copied: list[QImage] = []
+    cancelled: list[bool] = []
+    ctrl.copied.connect(copied.append)
+    ctrl.cancelled.connect(lambda: cancelled.append(True))
+    overlay = ScreenSnipOverlay(captured, ctrl)
+    ctrl._overlay = overlay
+    try:
+        overlay._enter_annotating_mode(QRect(40, 40, 320, 200))
+        scene = overlay._scene
+        view = overlay._view
+        assert scene is not None and view is not None
+
+        scene.set_active_tool(ToolType.TEXTBOX)
+        tb = TextBoxItem(QRectF(80.0, 80.0, 140.0, 32.0), text="", style=BUILTIN_TOOL_DEFAULTS[ToolType.TEXTBOX])
+        scene.addItem(tb)
+        tb.setSelected(True)
+        view.start_text_edit(tb)
+        assert view.is_editing_text() is True
+        editor = view._editing_widget
+        assert editor is not None
+        editor.setPlainText("Copied on Esc")
+
+        # 1st Esc: exit text editor, keep markup selected, keep TEXTBOX tool
+        app.sendEvent(editor, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+        assert view.is_editing_text() is False
+        assert tb.get_text() == "Copied on Esc"
+        assert scene.selected_markup_items() == [tb]
+        assert scene.active_tool == ToolType.TEXTBOX
+        assert ctrl.is_active() is True
+        assert copied == []
+
+        # 2nd Esc: deselect markup, keep TEXTBOX tool ready to place another
+        app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+        assert scene.selected_markup_items() == []
+        assert scene.active_tool == ToolType.TEXTBOX
+        assert ctrl.is_active() is True
+        assert copied == []
+
+        # 3rd Esc: switch to SELECT arrow tool
+        app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+        assert scene.active_tool == ToolType.SELECT
+        assert ctrl.is_active() is True
+        assert copied == []
+
+        # 4th Esc: copy snip to clipboard and exit overlay
+        app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+        assert ctrl.is_active() is False
+        assert cancelled == []
+        assert len(copied) == 1
+        assert not copied[0].isNull()
+        assert copied[0].width() == 320
+        assert copied[0].height() == 200
+    finally:
+        if ctrl.is_active():
+            overlay.close()
+
+    # 3. Clicking the red X button still cancels/discards without copying
+    ctrl_btn = SnipSessionController()
+    ctrl_btn._active = True
+    copied_btn: list[QImage] = []
+    cancelled_btn: list[bool] = []
+    ctrl_btn.copied.connect(copied_btn.append)
+    ctrl_btn.cancelled.connect(lambda: cancelled_btn.append(True))
+    ov_btn = ScreenSnipOverlay(captured, ctrl_btn)
+    ctrl_btn._overlay = ov_btn
+    try:
+        ov_btn._enter_annotating_mode(QRect(40, 40, 240, 160))
+        assert ov_btn._tools_bar is not None
+        ov_btn._tools_bar.btn_cancel.click()
+        assert ctrl_btn.is_active() is False
+        assert cancelled_btn == [True]
+        assert copied_btn == []
+    finally:
+        if ctrl_btn.is_active():
+            ov_btn.close()
+
+
+def test_identical_multi_monitor_matching_and_pin_placement() -> None:
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtGui import QPixmap
+    from snip_and_mark.capture.screen_capture import (
+        CapturedDesktop,
+        CapturedScreen,
+        MonitorGeometryInfo,
+        _match_win32_monitor_to_screen,
+    )
+    from snip_and_mark.capture.snip_overlay import ScreenSnipOverlay, SnipSessionController
+
+    _ensure_app()
+
+    class _FakeScreen:
+        def __init__(self, name: str, dpr: float) -> None:
+            self._name = name
+            self._dpr = dpr
+
+        def name(self) -> str:
+            return self._name
+
+        def devicePixelRatio(self) -> float:
+            return self._dpr
+
+    dummy_pix = QPixmap(100, 100)
+    screens = [
+        CapturedScreen(_FakeScreen("DELL U2724D (2)", 1.25), QRect(0, 0, 2048, 1152), 1.25, dummy_pix),
+        CapturedScreen(_FakeScreen(r"\\.\DISPLAY1", 1.25), QRect(380, 1440, 1536, 960), 1.25, dummy_pix),
+        CapturedScreen(_FakeScreen("DELL U2724D (1)", 1.25), QRect(-2560, 0, 2048, 1152), 1.25, dummy_pix),
+        CapturedScreen(_FakeScreen("DELL U2724D (2)", 1.25), QRect(2560, 0, 2048, 1152), 1.25, dummy_pix),
+    ]
+    win32_cases = [
+        (QRect(-2560, 0, 2560, 1440), r"\\.\DISPLAY3", 2),
+        (QRect(0, 0, 2560, 1440), r"\\.\DISPLAY2", 0),
+        (QRect(2560, 0, 2560, 1440), r"\\.\DISPLAY4", 3),
+        (QRect(380, 1440, 1920, 1200), r"\\.\DISPLAY5", 1),
+    ]
+
+    used: set[int] = set()
+    monitors: list[MonitorGeometryInfo] = []
+    phys_vrect = QRect(-2560, 0, 7680, 2640)
+    logical_vrect = QRect(-2048, 0, 6144, 2112)
+    sx = logical_vrect.width() / float(phys_vrect.width())
+    sy = logical_vrect.height() / float(phys_vrect.height())
+
+    for phys_r, dev_name, expected_idx in win32_cases:
+        matched = _match_win32_monitor_to_screen(phys_r, dev_name, screens, used)
+        assert matched is not None
+        idx, sc = matched
+        assert idx == expected_idx
+        used.add(idx)
+        local_r = QRect(
+            round((phys_r.left() - phys_vrect.left()) * sx),
+            round((phys_r.top() - phys_vrect.top()) * sy),
+            round(phys_r.width() * sx),
+            round(phys_r.height() * sy),
+        )
+        monitors.append(MonitorGeometryInfo(phys_r, local_r, sc.geometry, 1.25))
+
+    assert used == {0, 1, 2, 3}
+
+    # Verify pinning on each monitor places PinWindow on that exact monitor
+    full_pix = QPixmap(phys_vrect.width(), phys_vrect.height())
+    full_pix.fill(QColor("#112233"))
+    captured = CapturedDesktop(
+        virtual_rect=logical_vrect,
+        dpr=1.25,
+        pixmap=full_pix,
+        screen_rects=[m.local_rect for m in monitors],
+        window_rects=[],
+        phys_virtual_rect=phys_vrect,
+        monitors=monitors,
+    )
+
+    for mon_idx, mon in enumerate(monitors):
+        ctrl = SnipSessionController()
+        ctrl._active = True
+        pinned_args: list[tuple[QImage, QPoint, float]] = []
+        ctrl.pinned.connect(lambda img, _doc, pos, dpr: pinned_args.append((img, pos, dpr)))
+        overlay = ScreenSnipOverlay(captured, ctrl)
+        ctrl._overlay = overlay
+
+        # Snip 200x150 offset inside this monitor
+        snip_local = QRect(mon.local_rect.left() + 160, mon.local_rect.top() + 120, 200, 150)
+        overlay._enter_annotating_mode(snip_local)
+        overlay._do_pin()
+
+        assert len(pinned_args) == 1
+        img, pin_pos, pin_dpr = pinned_args[0]
+        assert pin_dpr == 1.25
+        assert mon.qt_rect.contains(pin_pos), f"Monitor {mon_idx} pin {pin_pos} fell outside {mon.qt_rect}"
+
+        # PinWindow at that monitor's coordinates preserves center when scroll-zooming
+        pin = PinWindow(img, {"base_image": img, "items": []}, initial_dpr=pin_dpr)
+        pin.move(pin_pos)
+        orig_center = pin.frameGeometry().center()
+        pin._apply_scale(1.25)
+        new_center = pin.frameGeometry().center()
+        assert abs(new_center.x() - orig_center.x()) <= 1
+        assert abs(new_center.y() - orig_center.y()) <= 1
+        pin.close()
+
+
+
+
+
+
+
+def test_overlay_prepare_close_blocks_teardown_signal_crash() -> None:
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QPixmap
+    from snip_and_mark.capture.screen_capture import CapturedDesktop
+    from snip_and_mark.capture.snip_overlay import ScreenSnipOverlay, SnipSessionController
+
+    _ensure_app()
+    pix = QPixmap(400, 300)
+    pix.fill(QColor("#FFFFFF"))
+    captured = CapturedDesktop(
+        virtual_rect=QRect(0, 0, 400, 300),
+        dpr=1.0,
+        pixmap=pix,
+        screen_rects=[QRect(0, 0, 400, 300)],
+        window_rects=[],
+    )
+    ctrl = SnipSessionController()
+    ctrl._active = True
+    overlay = ScreenSnipOverlay(captured, ctrl)
+    ctrl._overlay = overlay
+    overlay._enter_annotating_mode(QRect(20, 20, 200, 140))
+    assert overlay._scene is not None
+    scene = overlay._scene
+
+    ctrl._close_overlay()
+    assert ctrl.is_active() is False
+    assert overlay._closing is True
+    # Late signals / refreshes after teardown must be harmless no-ops
+    overlay._refresh_props()
+    overlay._position_bars()
+    overlay._on_editing_text_changed(False)
+    assert overlay._scene is None
+    _ = scene

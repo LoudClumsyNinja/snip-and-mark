@@ -73,6 +73,7 @@ class MarkupStyle:
     font_size: int = 13
     font_bold: bool = False
     font_italic: bool = False
+    text_align: str = "left"  # "left" | "center" | "right"
     arrow_size: float = 12.0
     arrow_end: bool = True
     arrow_start: bool = False
@@ -255,9 +256,9 @@ BUILTIN_TOOL_DEFAULTS: dict[ToolType, MarkupStyle] = {
 
 TOOL_CAPABILITIES: dict[ToolType, set[str]] = {
     ToolType.SELECT: set(),
-    ToolType.CALLOUT: {"border", "fill", "highlight", "text", "arrow"},
+    ToolType.CALLOUT: {"border", "fill", "highlight", "text", "text_align", "arrow"},
     ToolType.CLOUD: {"border", "fill", "highlight", "cloud"},
-    ToolType.CLOUD_PLUS: {"border", "fill", "highlight", "text", "cloud"},
+    ToolType.CLOUD_PLUS: {"border", "fill", "highlight", "text", "text_align", "cloud"},
     ToolType.ARROW: {"border", "arrow"},
     ToolType.LINE: {"border"},
     ToolType.POLYLINE: {"border", "arrow", "arrow_toggle"},
@@ -265,7 +266,7 @@ TOOL_CAPABILITIES: dict[ToolType, set[str]] = {
     ToolType.ELLIPSE: {"border", "fill", "highlight"},
     ToolType.HIGHLIGHTER: {"border", "highlight"},
     ToolType.PEN: {"border"},
-    ToolType.TEXTBOX: {"border", "fill", "highlight", "text"},
+    ToolType.TEXTBOX: {"border", "fill", "highlight", "text", "text_align"},
     ToolType.SEQUENCE: {"border", "fill", "text", "sequence"},
     ToolType.BLUR: {"border", "blur"},
 }

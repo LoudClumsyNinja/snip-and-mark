@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap, QWheelEvent
+from typing import Callable
+
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractSpinBox,
+    QButtonGroup,
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -11,8 +16,10 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
+    QScrollBar,
     QSpinBox,
     QToolButton,
     QVBoxLayout,
@@ -26,6 +33,7 @@ from snip_and_mark.config.style import (
     ToolType,
 )
 from snip_and_mark.ui.icons import make_tool_icon
+from snip_and_mark.ui.inline_toolbar import BarDragController, DragGripHandle
 
 MARKUP_PALETTE = [
     "#EF4444",  # Red
@@ -154,20 +162,33 @@ class PropertiesBar(QFrame):
     set_default_requested = Signal(object, MarkupStyle)
     reset_default_requested = Signal(object)
     sequence_next_changed = Signal(int)
+    user_moved = Signal(QPoint)
+    reset_position_requested = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, draggable: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("PropertiesBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(44)
+        self.setFixedHeight(36 if draggable else 44)
 
         self._current_tool: ToolType = ToolType.CALLOUT
         self._current_style: MarkupStyle = MarkupStyle()
         self._updating: bool = False
+        self._draggable: bool = bool(draggable)
+        self._drag = BarDragController(self)
+        self._drag_grip: DragGripHandle | None = None
+        self._drag_sep: QFrame | None = None
 
         outer_layout = QHBoxLayout(self)
-        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setContentsMargins(2 if self._draggable else 0, 0, 0, 0)
         outer_layout.setSpacing(0)
+
+        if self._draggable:
+            self._drag_grip = DragGripHandle(self, self)
+            self._drag_grip.reset_requested.connect(self.reset_position_requested.emit)
+            self._drag_sep = _make_sep()
+            outer_layout.addWidget(self._drag_grip)
+            outer_layout.addWidget(self._drag_sep)
 
         self._scroll = _HorizontalWheelScrollArea(self)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -187,12 +208,18 @@ class PropertiesBar(QFrame):
         self._content = QWidget(self._scroll)
         self._content.setStyleSheet("background: transparent;")
         layout = QHBoxLayout(self._content)
-        layout.setContentsMargins(10, 3, 10, 3)
-        layout.setSpacing(8)
+        if self._draggable:
+            layout.setContentsMargins(6, 2, 6, 2)
+            layout.setSpacing(6)
+        else:
+            layout.setContentsMargins(10, 3, 10, 3)
+            layout.setSpacing(8)
 
         self.tool_badge = QLabel("Callout")
+        badge_radius = 2 if self._draggable else 4
+        badge_pad = "1px 6px" if self._draggable else "2px 6px"
         self.tool_badge.setStyleSheet(
-            "font-weight: 600; color: #93C5FD; padding: 2px 6px; background: #1E3A8A; border-radius: 4px;"
+            f"font-weight: 600; color: #93C5FD; padding: {badge_pad}; background: #1E3A8A; border-radius: {badge_radius}px;"
         )
         layout.addWidget(self.tool_badge)
 
@@ -279,9 +306,9 @@ class PropertiesBar(QFrame):
         self.btn_text_color = ColorSwatchButton("#111827", "Text Color")
         self.btn_text_color.color_changed.connect(self._emit_style)
         self.spin_font_size = QSpinBox()
-        self.spin_font_size.setRange(8, 72)
+        self.spin_font_size.setRange(8, 144)
         self.spin_font_size.setSuffix(" pt")
-        self.spin_font_size.setFixedWidth(62)
+        self.spin_font_size.setFixedWidth(70)
         self.spin_font_size.valueChanged.connect(self._emit_style)
         self.btn_bold = QToolButton()
         self.btn_bold.setText("B")
@@ -289,9 +316,38 @@ class PropertiesBar(QFrame):
         self.btn_bold.setFixedSize(26, 24)
         self.btn_bold.setStyleSheet("QToolButton { font-weight: bold; }")
         self.btn_bold.toggled.connect(self._emit_style)
+
+        self.align_group_widget = QWidget()
+        al_lay = QHBoxLayout(self.align_group_widget)
+        al_lay.setContentsMargins(0, 0, 0, 0)
+        al_lay.setSpacing(2)
+        self._align_group = QButtonGroup(self)
+        self._align_group.setExclusive(True)
+        self._align_buttons: dict[str, QToolButton] = {}
+        for key, icon_name, tip in (
+            ("left", "align_left", "Align Text Left"),
+            ("center", "align_center", "Align Text Center"),
+            ("right", "align_right", "Align Text Right"),
+        ):
+            abtn = QToolButton()
+            abtn.setCheckable(True)
+            abtn.setFixedSize(24, 24)
+            abtn.setIconSize(QSize(15, 15))
+            abtn.setIcon(make_tool_icon(icon_name, "#E5E7EB", logical_size=15, stroke_px=1.35))
+            abtn.setToolTip(tip)
+            self._align_group.addButton(abtn)
+            self._align_buttons[key] = abtn
+            al_lay.addWidget(abtn)
+        self.btn_align_left = self._align_buttons["left"]
+        self.btn_align_center = self._align_buttons["center"]
+        self.btn_align_right = self._align_buttons["right"]
+        self.btn_align_left.setChecked(True)
+        self._align_group.buttonClicked.connect(self._emit_style)
+
         tg_lay.addWidget(self.btn_text_color)
         tg_lay.addWidget(self.spin_font_size)
         tg_lay.addWidget(self.btn_bold)
+        tg_lay.addWidget(self.align_group_widget)
         tg_lay.addWidget(_make_sep())
         layout.addWidget(self.text_group)
 
@@ -405,7 +461,11 @@ class PropertiesBar(QFrame):
 
     def sizeHint(self) -> QSize:
         content_sz = self._content.sizeHint()
-        return QSize(max(200, content_sz.width()), self.height())
+        extra_w = 0
+        if self._drag_grip is not None:
+            sep_w = self._drag_sep.sizeHint().width() if self._drag_sep is not None else 0
+            extra_w = 4 + self._drag_grip.width() + max(9, sep_w)
+        return QSize(max(200, content_sz.width() + extra_w), self.height())
 
     def minimumSizeHint(self) -> QSize:
         return QSize(200, self.height())
@@ -449,6 +509,7 @@ class PropertiesBar(QFrame):
             self.chk_highlight.setVisible(has_highlight)
             self.fill_sep.setVisible(has_fill or has_highlight)
             self.text_group.setVisible("text" in caps)
+            self.align_group_widget.setVisible("text_align" in caps)
             self.arrow_group.setVisible("arrow" in caps)
             self.chk_arrow_end.setVisible("arrow_toggle" in caps)
             self.cloud_group.setVisible("cloud" in caps)
@@ -487,6 +548,8 @@ class PropertiesBar(QFrame):
             self.btn_text_color.set_color_hex(style.text_color)
             self.spin_font_size.setValue(int(style.font_size))
             self.btn_bold.setChecked(bool(style.font_bold))
+            align_key = style.text_align if style.text_align in self._align_buttons else "left"
+            self._align_buttons[align_key].setChecked(True)
 
             self.chk_arrow_end.setChecked(bool(style.arrow_end))
             self.spin_arrow_size.setValue(round(style.arrow_size))
@@ -529,6 +592,10 @@ class PropertiesBar(QFrame):
         st.text_color = self.btn_text_color.color_hex()
         st.font_size = int(self.spin_font_size.value())
         st.font_bold = self.btn_bold.isChecked()
+        st.text_align = next(
+            (k for k, b in self._align_buttons.items() if b.isChecked()),
+            "left",
+        )
 
         st.arrow_end = self.chk_arrow_end.isChecked()
         st.arrow_size = float(self.spin_arrow_size.value())
@@ -556,3 +623,54 @@ class PropertiesBar(QFrame):
             return
         st = self._read_style_from_controls()
         self.set_default_requested.emit(self._current_tool, st)
+
+    def set_drag_bounds_resolver(
+        self,
+        resolver: Callable[[QPoint, QSize, QPoint], QPoint] | None,
+    ) -> None:
+        self._drag.bounds_resolver = resolver
+
+    def _begin_drag(self, global_pos: QPoint) -> bool:
+        return self._drag.begin(global_pos)
+
+    def _update_drag(self, global_pos: QPoint) -> None:
+        moved = self._drag.update(global_pos)
+        if moved is not None:
+            self.user_moved.emit(moved)
+
+    def _end_drag(self) -> None:
+        self._drag.end()
+
+    def _is_interactive_child(self, child: QWidget | None) -> bool:
+        w = child
+        while w is not None and w is not self:
+            if isinstance(
+                w,
+                (QAbstractButton, QAbstractSpinBox, QComboBox, QScrollBar, QLineEdit),
+            ):
+                return True
+            w = w.parentWidget()
+        return False
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if self._draggable and event.button() == Qt.MouseButton.LeftButton:
+            child = self.childAt(event.position().toPoint())
+            if not self._is_interactive_child(child):
+                if self._begin_drag(event.globalPosition().toPoint()):
+                    event.accept()
+                    return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._draggable and self._drag.dragging:
+            self._update_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._draggable and event.button() == Qt.MouseButton.LeftButton and self._drag.dragging:
+            self._end_drag()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)

@@ -14,12 +14,13 @@ Write-Host "Building LGPLv3-friendly --onedir distribution..."
     --noconfirm `
     --name SnipAndMark `
     --specpath build `
-    --icon "packaging\msix\Assets\SnipAndMark.ico" `
-    --paths src `
-    --add-data "src\snip_and_mark\ui\assets;snip_and_mark\ui\assets" `
+    --icon "$Root\packaging\msix\Assets\SnipAndMark.ico" `
+    --paths "$Root\src" `
+    --add-data "$Root\src\snip_and_mark\ui\assets;snip_and_mark\ui\assets" `
     --hidden-import winrt.runtime `
     --hidden-import winrt.runtime.interop `
     --hidden-import winrt.windows.foundation `
+    --hidden-import winrt.windows.foundation.collections `
     --hidden-import winrt.windows.services.store `
     --exclude-module PySide6.QtWebEngineCore `
     --exclude-module PySide6.QtWebEngineWidgets `
@@ -27,7 +28,10 @@ Write-Host "Building LGPLv3-friendly --onedir distribution..."
     --exclude-module PySide6.Qt3DCore `
     --exclude-module PySide6.QtMultimedia `
     --exclude-module PySide6.QtQuick `
-    run.py
+    "$Root\run.py"
+if ($LASTEXITCODE -ne 0) {
+    throw "PyInstaller failed with exit code $LASTEXITCODE"
+}
 
 Copy-Item -Force "$Root\LICENSE" "$Root\dist\SnipAndMark\LICENSE"
 Copy-Item -Force "$Root\PRIVACY.md" "$Root\dist\SnipAndMark\PRIVACY.md"

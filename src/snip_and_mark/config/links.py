@@ -20,9 +20,9 @@ UGIFT_URL = "https://www.ugift529.com/"
 UGIFT_CODE = "P9K-40S"
 
 # Optional 1-click Consumable Tip Jar Add-ons (Microsoft Store Checkout)
-STORE_TIP_3_ID = "YOUR_STORE_TIP_3_ID"
-STORE_TIP_5_ID = "YOUR_STORE_TIP_5_ID"
-STORE_TIP_10_ID = "YOUR_STORE_TIP_10_ID"
+STORE_TIP_3_ID = "9NXTM999XNG8"
+STORE_TIP_5_ID = "9P5GFNCZ7H69"
+STORE_TIP_10_ID = "9PKQ9XNSCMVC"
 
 # Microsoft Store / public release links
 PRIVACY_POLICY_URL = "https://github.com/LoudClumsyNinja/snip-and-mark/blob/main/PRIVACY.md"

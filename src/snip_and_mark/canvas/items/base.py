@@ -40,6 +40,14 @@ def build_qfont(style: MarkupStyle) -> QFont:
     return font
 
 
+def qt_alignment_from_style(style: MarkupStyle) -> Qt.AlignmentFlag:
+    if style.text_align == "center":
+        return Qt.AlignmentFlag.AlignHCenter
+    if style.text_align == "right":
+        return Qt.AlignmentFlag.AlignRight
+    return Qt.AlignmentFlag.AlignLeft
+
+
 def min_text_box_width(text: str, font: QFont, pad_x: float = TEXT_PAD_X) -> float:
     fm = QFontMetricsF(font)
     max_char_w = max(
@@ -329,7 +337,7 @@ class BaseMarkupItem(QGraphicsItem):
         font = build_qfont(self.style)
         painter.setFont(font)
         painter.setPen(color)
-        opt = QTextOption(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        opt = QTextOption(qt_alignment_from_style(self.style) | Qt.AlignmentFlag.AlignTop)
         opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         painter.drawText(inner, display_text, opt)
         painter.restore()

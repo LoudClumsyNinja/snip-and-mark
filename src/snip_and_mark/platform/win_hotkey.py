@@ -51,6 +51,25 @@ for _i in range(1, 25):
     _SPECIAL_VKS[f"F{_i}"] = 0x6F + _i
 
 
+def is_windows_printscreen_snipping_enabled() -> bool:
+    """True when Windows is set to open its own capture tool on the PrintScreen key."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, r"Control Panel\Keyboard", 0, winreg.KEY_READ
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "PrintScreenKeyForSnippingEnabled")
+                return bool(int(val))
+        except FileNotFoundError:
+            return sys.getwindowsversion().build >= 22621
+    except (OSError, ValueError):
+        return False
+
+
 def parse_hotkey_string(shortcut: str) -> Tuple[int, int] | None:
     """Parse a shortcut string like 'Ctrl+Alt+A' into Win32 (modifiers, vk)."""
     if not shortcut or not shortcut.strip():
@@ -132,6 +151,11 @@ class GlobalHotkeyManager(QObject):
         if not ok:
             err = ctypes.get_last_error()
             if err == 1409:
+                if mods == 0 and vk == _SPECIAL_VKS["PRINTSCREEN"]:
+                    return False, (
+                        "PrintScreen is reserved by Windows. Turn off 'Use the Print screen key "
+                        "to open screen capture' in Windows Settings > Accessibility > Keyboard."
+                    )
                 return False, f"Hotkey '{shortcut}' is already in use by another app."
             return False, f"Could not register '{shortcut}' (Win32 error {err})."
 

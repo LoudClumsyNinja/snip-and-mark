@@ -8,8 +8,13 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QP
 from snip_and_mark.canvas.geometry import build_arrowhead_polygon, build_revision_cloud_path
 
 
+_MITER_ICONS = {"rect", "save", "copy", "textbox", "callout", "close"}
+
+
 def _paint_icon(name: str, painter: QPainter, color: QColor, stroke_w: float = 1.6) -> None:
-    pen = QPen(color, stroke_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    join = Qt.PenJoinStyle.MiterJoin if name in _MITER_ICONS else Qt.PenJoinStyle.RoundJoin
+    cap = Qt.PenCapStyle.SquareCap if name in {"close"} else Qt.PenCapStyle.RoundCap
+    pen = QPen(color, stroke_w, Qt.PenStyle.SolidLine, cap, join)
     painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
@@ -216,6 +221,22 @@ def _paint_icon(name: str, painter: QPainter, color: QColor, stroke_w: float = 1
         painter.drawArc(QRectF(6.5, 13.5, 11.0, 5.0), 180 * 16, 180 * 16)
         painter.drawLine(QPointF(19.5, 10.0), QPointF(19.5, 16.5))
 
+    elif name == "close":
+        painter.drawLine(QPointF(6.0, 6.0), QPointF(18.0, 18.0))
+        painter.drawLine(QPointF(18.0, 6.0), QPointF(6.0, 18.0))
+
+    elif name == "align_left":
+        for y, x2 in ((6.0, 19.5), (10.0, 14.5), (14.0, 18.5), (18.0, 12.5)):
+            painter.drawLine(QPointF(4.5, y), QPointF(x2, y))
+
+    elif name == "align_center":
+        for y, x1, x2 in ((6.0, 4.5, 19.5), (10.0, 7.0, 17.0), (14.0, 5.5, 18.5), (18.0, 8.0, 16.0)):
+            painter.drawLine(QPointF(x1, y), QPointF(x2, y))
+
+    elif name == "align_right":
+        for y, x1 in ((6.0, 4.5), (10.0, 9.5), (14.0, 5.5), (18.0, 11.5)):
+            painter.drawLine(QPointF(x1, y), QPointF(19.5, y))
+
 
 def _folder_path() -> QPainterPath:
     p = QPainterPath()
@@ -231,8 +252,8 @@ def _folder_path() -> QPainterPath:
 
 def make_tool_icon(name: str, color: str = "#F3F4F6", logical_size: int = 20, stroke_px: float = 1.4) -> QIcon:
     icon = QIcon()
-    for dpr in (1, 2):
-        px = logical_size * dpr
+    for dpr in (1.0, 1.25, 1.5, 2.0):
+        px = max(1, round(logical_size * dpr))
         pix = QPixmap(px, px)
         pix.setDevicePixelRatio(float(dpr))
         pix.fill(Qt.GlobalColor.transparent)
