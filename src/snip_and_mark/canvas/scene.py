@@ -179,6 +179,8 @@ class MarkupScene(QGraphicsScene):
 
         self._preview_item: BaseMarkupItem | None = None
         self._pending_phase: str | None = None
+        self._leader_edit_item: CalloutItem | TextBoxItem | None = None
+        self._leader_edit_old_geom: dict[str, Any] | None = None
         self._draw_start_pos: QPointF = QPointF()
         self._poly_points: list[QPointF] = []
 
@@ -449,9 +451,19 @@ class MarkupScene(QGraphicsScene):
             for it, old_geom in self._drag_orig_snapshots:
                 it.restore_geometry(old_geom)
             restored = True
+        if (
+            self._pending_phase == "add_leader_tip"
+            and self._leader_edit_item is not None
+            and self._leader_edit_old_geom is not None
+        ):
+            if self._leader_edit_item.scene() is self:
+                self._leader_edit_item.restore_geometry(self._leader_edit_old_geom)
+                restored = True
         self._preview_item = None
         self._marquee_item = None
         self._pending_phase = None
+        self._leader_edit_item = None
+        self._leader_edit_old_geom = None
         self._poly_points.clear()
         if self._active_grip is not None:
             self._active_grip.owner.end_geometry_edit()
@@ -493,6 +505,61 @@ class MarkupScene(QGraphicsScene):
             return True
         if self.active_tool != ToolType.SELECT:
             self.set_active_tool(ToolType.SELECT)
+            return True
+        return False
+
+    def start_add_leader(
+        self,
+        item: CalloutItem | TextBoxItem | None = None,
+        initial_tip: QPointF | None = None,
+    ) -> bool:
+        if item is None:
+            selected = self.selected_markup_items()
+            if len(selected) != 1 or not isinstance(selected[0], (CalloutItem, TextBoxItem)):
+                return False
+            item = selected[0]
+        if not isinstance(item, (CalloutItem, TextBoxItem)) or item.scene() is not self:
+            return False
+        if self._pending_phase is not None or self._preview_item is not None:
+            self._cancel_active_operation()
+
+        self.clearSelection()
+        item.setSelected(True)
+        old_geom = item.snapshot_geometry()
+        box_r = item.box_rect if isinstance(item, CalloutItem) else item.rect
+        tip = (
+            QPointF(initial_tip)
+            if initial_tip is not None
+            else QPointF(box_r.left() - 48.0, box_r.center().y() + 24.0)
+        )
+        item.add_leader(tip)
+        self._leader_edit_item = item
+        self._leader_edit_old_geom = old_geom
+        self._pending_phase = "add_leader_tip"
+        self.refresh_handles()
+        self._emit_export_bounds()
+        self.status_hint.emit(
+            "Move cursor and click target point to place new leader arrow (Esc or Right-click to cancel)."
+        )
+        return True
+
+    def remove_selected_leader(self, index: int = -1) -> bool:
+        if self._pending_phase == "add_leader_tip":
+            self._cancel_active_operation()
+            self.on_scene_mutated()
+            return True
+        selected = self.selected_markup_items()
+        if len(selected) != 1 or not isinstance(selected[0], (CalloutItem, TextBoxItem)):
+            return False
+        item = selected[0]
+        if not item.can_remove_leader():
+            return False
+        old_g = item.snapshot_geometry()
+        if item.remove_leader(index):
+            new_g = item.snapshot_geometry()
+            self.undo_stack.push(
+                ModifyGeometryCommand(self, [(item, old_g, new_g)], "Remove Leader")
+            )
             return True
         return False
 
@@ -677,6 +744,28 @@ class MarkupScene(QGraphicsScene):
             return
 
         # 1. Handle multi-phase tools awaiting second click
+        if self._pending_phase == "add_leader_tip" and self._leader_edit_item is not None:
+            item = self._leader_edit_item
+            old_g = self._leader_edit_old_geom
+            self._pending_phase = None
+            self._leader_edit_item = None
+            self._leader_edit_old_geom = None
+            if item.scene() is self and item.leaders and old_g is not None:
+                item.prepareGeometryChange()
+                item.leaders[-1].tip = QPointF(pos)
+                item._sync_auto_knees()
+                item.update()
+                new_g = item.snapshot_geometry()
+                self.undo_stack.push(
+                    ModifyGeometryCommand(self, [(item, old_g, new_g)], "Add Leader")
+                )
+                self.clearSelection()
+                item.setSelected(True)
+                self.refresh_handles()
+            self.status_hint.emit(TOOL_HINTS.get(self.active_tool, ""))
+            event.accept()
+            return
+
         if self._pending_phase == "callout_place_box" and isinstance(self._preview_item, CalloutItem):
             self._commit_callout_preview(pos)
             event.accept()
@@ -958,6 +1047,18 @@ class MarkupScene(QGraphicsScene):
             return
 
         # Drawing previews
+        if self._pending_phase == "add_leader_tip" and self._leader_edit_item is not None:
+            item = self._leader_edit_item
+            if item.scene() is self and item.leaders:
+                item.prepareGeometryChange()
+                item.leaders[-1].tip = QPointF(pos)
+                item._sync_auto_knees()
+                item.update()
+                self._sync_grip_positions()
+                self._emit_export_bounds()
+            event.accept()
+            return
+
         if self._pending_phase == "callout_drag" and isinstance(self._preview_item, CalloutItem):
             self._position_callout_box_for_cursor(self._preview_item, pos)
             event.accept()

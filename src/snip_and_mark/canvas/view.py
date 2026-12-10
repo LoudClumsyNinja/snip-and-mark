@@ -538,31 +538,22 @@ class MarkupView(QGraphicsView):
                     lambda: _rotate_to(0.0, "Reset Text Box Rotation")
                 )
 
-        if len(selected) == 1 and isinstance(primary, CalloutItem):
+        if len(selected) == 1 and isinstance(primary, (CalloutItem, TextBoxItem)):
             act_add_leader = menu.addAction("Add Leader Arrow")
+            act_add_leader.triggered.connect(
+                lambda: sc.start_add_leader(primary, initial_tip=scene_pos)
+            )
 
-            def _add_leader() -> None:
-                old_g = primary.snapshot_geometry()
-                primary.add_leader(scene_pos)
-                new_g = primary.snapshot_geometry()
-                sc.undo_stack.push(
-                    ModifyGeometryCommand(sc, [(primary, old_g, new_g)], "Add Leader")
-                )
-
-            act_add_leader.triggered.connect(_add_leader)
-
-            if len(primary.leaders) > 1:
-                act_rm_leader = menu.addAction("Remove Last Leader")
-
-                def _rm_leader() -> None:
-                    old_g = primary.snapshot_geometry()
-                    if primary.remove_leader(-1):
-                        new_g = primary.snapshot_geometry()
-                        sc.undo_stack.push(
-                            ModifyGeometryCommand(sc, [(primary, old_g, new_g)], "Remove Leader")
-                        )
-
-                act_rm_leader.triggered.connect(_rm_leader)
+            if primary.can_remove_leader():
+                hit_idx = primary.leader_index_at(scene_pos)
+                if hit_idx is not None:
+                    menu.addAction("Delete This Leader").triggered.connect(
+                        lambda _=False, idx=hit_idx: sc.remove_selected_leader(idx)
+                    )
+                else:
+                    menu.addAction("Remove Last Leader").triggered.connect(
+                        lambda: sc.remove_selected_leader(-1)
+                    )
 
         menu.addSeparator()
 

@@ -906,3 +906,140 @@ def test_ctrl_drag_duplicate_and_dynamic_shift_axis_lock(qt_app) -> None:
     assert len(scene.selected_markup_items()) == 1
     assert isinstance(scene.selected_markup_items()[0], LineItem)
 
+
+def test_callout_and_textbox_interactive_multi_leaders(qt_app) -> None:
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtWidgets import QGraphicsSceneMouseEvent
+    from snip_and_mark.ui.properties_bar import PropertiesBar
+
+    def _mouse(ev_type: QEvent.Type, pos: QPointF) -> QGraphicsSceneMouseEvent:
+        ev = QGraphicsSceneMouseEvent(ev_type)
+        ev.setScenePos(pos)
+        ev.setButton(Qt.MouseButton.LeftButton)
+        ev.setButtons(
+            Qt.MouseButton.NoButton
+            if ev_type == QEvent.Type.GraphicsSceneMouseRelease
+            else Qt.MouseButton.LeftButton
+        )
+        return ev
+
+    scene = MarkupScene(make_test_screenshot())
+
+    # 1. Callout: interactive start_add_leader -> move -> click -> undo/redo -> remove
+    callout = CalloutItem(
+        box_rect=QRectF(200.0, 60.0, 130.0, 32.0),
+        leaders=[CalloutLeader(QPointF(120.0, 80.0), QPointF(176.0, 76.0), True)],
+        text="Multi-point",
+        style=BUILTIN_TOOL_DEFAULTS[ToolType.CALLOUT],
+    )
+    scene.addItem(callout)
+    callout.setSelected(True)
+    assert callout.can_remove_leader() is False
+
+    assert scene.start_add_leader() is True
+    assert scene._pending_phase == "add_leader_tip"
+    assert len(callout.leaders) == 2
+
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, QPointF(140.0, 190.0)))
+    assert callout.leaders[1].tip == QPointF(140.0, 190.0)
+
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, QPointF(150.0, 210.0)))
+    assert scene._pending_phase is None
+    assert len(callout.leaders) == 2
+    assert callout.leaders[1].tip == QPointF(150.0, 210.0)
+    assert callout.can_remove_leader() is True
+    assert callout.leader_index_at(QPointF(150.0, 210.0)) == 1
+
+    # Esc cancels an in-progress 3rd leader without changing existing 2 leaders
+    assert scene.start_add_leader() is True
+    assert len(callout.leaders) == 3
+    assert scene.handle_escape() is True
+    assert scene._pending_phase is None
+    assert len(callout.leaders) == 2
+
+    # Undo/redo and remove_selected_leader on Callout
+    scene.undo_stack.undo()
+    assert len(callout.leaders) == 1
+    scene.undo_stack.redo()
+    assert len(callout.leaders) == 2
+    assert scene.remove_selected_leader(1) is True
+    assert len(callout.leaders) == 1
+    assert callout.can_remove_leader() is False
+
+    # 2. TextBox (including rotated 30 deg): add 2 leaders, check handles, box drag vs full drag, roundtrip, remove all to 0
+    tb = TextBoxItem(
+        QRectF(180.0, 120.0, 140.0, 34.0),
+        text="Label",
+        style=BUILTIN_TOOL_DEFAULTS[ToolType.TEXTBOX],
+        angle=30.0,
+    )
+    scene.addItem(tb)
+    scene.clearSelection()
+    tb.setSelected(True)
+    assert tb.leaders == []
+    assert tb.can_remove_leader() is False
+
+    # Add 1st leader interactively
+    assert scene.start_add_leader() is True
+    scene.mouseMoveEvent(_mouse(QEvent.Type.GraphicsSceneMouseMove, QPointF(60.0, 160.0)))
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, QPointF(60.0, 160.0)))
+    assert len(tb.leaders) == 1
+    assert tb.leaders[0].tip == QPointF(60.0, 160.0)
+    assert tb.can_remove_leader() is True
+
+    # Add 2nd leader interactively
+    assert scene.start_add_leader() is True
+    scene.mousePressEvent(_mouse(QEvent.Type.GraphicsSceneMousePress, QPointF(370.0, 220.0)))
+    assert len(tb.leaders) == 2
+    assert tb.leaders[1].tip == QPointF(370.0, 220.0)
+
+    handle_ids = {h.id for h in tb.get_handles()}
+    assert {"rotate", "tip_0", "knee_0", "tip_1", "knee_1"}.issubset(handle_ids)
+
+    # Dragging the box keeps both leader arrowheads pinned!
+    orig_tip0 = QPointF(tb.leaders[0].tip)
+    orig_tip1 = QPointF(tb.leaders[1].tip)
+    assert tb.hit_test_region(tb.rect.center()) == "move_box"
+    tb.translate_all(25.0, -15.0, region="move_box")
+    assert tb.leaders[0].tip == orig_tip0
+    assert tb.leaders[1].tip == orig_tip1
+
+    # Full move (e.g. Ctrl+drag clone / nudge) translates box AND leaders together
+    tb.translate_all(10.0, 20.0, region="move")
+    assert tb.leaders[0].tip == orig_tip0 + QPointF(10.0, 20.0)
+    assert tb.leaders[1].tip == orig_tip1 + QPointF(10.0, 20.0)
+
+    # Serialization roundtrip preserves angle + all leaders
+    restored = deserialize_item(tb.to_dict())
+    assert isinstance(restored, TextBoxItem)
+    assert restored.angle == 30.0
+    assert len(restored.leaders) == 2
+    assert restored.leaders[0].tip == tb.leaders[0].tip
+    assert restored.leaders[1].tip == tb.leaders[1].tip
+
+    # TextBox can remove leaders all the way back down to 0
+    assert scene.remove_selected_leader() is True
+    assert len(tb.leaders) == 1
+    assert scene.remove_selected_leader() is True
+    assert len(tb.leaders) == 0
+    assert tb.can_remove_leader() is False
+
+    # 3. PropertiesBar leader/arrow visibility states
+    bar = PropertiesBar()
+    bar.set_context(ToolType.TEXTBOX, tb.style, selected_mode=True, can_add_leader=True, can_remove_leader=False, has_leaders=False)
+    assert bar.leader_group.isHidden() is False
+    assert bar.btn_add_leader.isHidden() is False
+    assert bar.btn_remove_leader.isHidden() is True
+    assert bar.arrow_group.isHidden() is True
+
+    bar.set_context(ToolType.TEXTBOX, tb.style, selected_mode=True, can_add_leader=True, can_remove_leader=True, has_leaders=True)
+    assert bar.btn_remove_leader.isHidden() is False
+    assert bar.arrow_group.isHidden() is False
+
+    bar.set_context(ToolType.CALLOUT, callout.style, selected_mode=True, can_add_leader=True, can_remove_leader=False, has_leaders=False)
+    assert bar.leader_group.isHidden() is False
+    assert bar.btn_remove_leader.isHidden() is True
+    assert bar.arrow_group.isHidden() is False
+    bar.close()
+
+

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from snip_and_mark.canvas.items import BaseMarkupItem
+from snip_and_mark.canvas.items import BaseMarkupItem, CalloutItem, TextBoxItem
 from snip_and_mark.canvas.scene import MarkupScene
 from snip_and_mark.canvas.view import MarkupView
 from snip_and_mark.config.logger import copy_image_to_clipboard_with_retry
@@ -316,6 +316,8 @@ class EditorWindow(QMainWindow):
         self.properties_bar.set_default_requested.connect(self._on_set_default_requested)
         self.properties_bar.reset_default_requested.connect(self._on_reset_default_requested)
         self.properties_bar.sequence_next_changed.connect(self.scene.set_next_sequence_number)
+        self.properties_bar.add_leader_requested.connect(self._on_add_leader_requested)
+        self.properties_bar.remove_leader_requested.connect(self._on_remove_leader_requested)
 
     def _setup_shortcuts(self) -> None:
         # Global window shortcuts safe outside text editing
@@ -377,10 +379,17 @@ class EditorWindow(QMainWindow):
         selected = self.scene.selected_markup_items()
         if selected:
             primary = selected[0]
+            single = len(selected) == 1
+            can_add_ld = single and isinstance(primary, (CalloutItem, TextBoxItem))
+            can_rm_ld = can_add_ld and primary.can_remove_leader()
+            has_ld = single and isinstance(primary, TextBoxItem) and len(primary.leaders) > 0
             self.properties_bar.set_context(
                 primary.tool_type,
                 primary.style,
                 selected_mode=True,
+                can_add_leader=can_add_ld,
+                can_remove_leader=can_rm_ld,
+                has_leaders=has_ld,
             )
         else:
             tool = self.scene.active_tool
@@ -390,6 +399,22 @@ class EditorWindow(QMainWindow):
                 selected_mode=False,
             )
         self.properties_bar.set_sequence_next(self.scene.next_sequence_number)
+
+    def _on_add_leader_requested(self) -> None:
+        if self.view.is_editing_text():
+            self.view.commit_text_edit(clear_selection=False)
+        vp_pt = self.view.viewport().mapFromGlobal(self.cursor().pos())
+        init_tip = self.view.mapToScene(vp_pt) if self.view.viewport().rect().contains(vp_pt) else None
+        if self.scene.start_add_leader(initial_tip=init_tip):
+            self.view.setFocus()
+            self._refresh_properties_bar()
+
+    def _on_remove_leader_requested(self) -> None:
+        if self.view.is_editing_text():
+            self.view.commit_text_edit(clear_selection=False)
+        if self.scene.remove_selected_leader():
+            self.view.setFocus()
+            self._refresh_properties_bar()
 
     def _on_properties_style_edited(self, new_style: MarkupStyle) -> None:
         self.scene.apply_style_to_selection_or_active(new_style)

@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from snip_and_mark.canvas.items import BaseMarkupItem
+from snip_and_mark.canvas.items import BaseMarkupItem, CalloutItem, TextBoxItem
 from snip_and_mark.canvas.scene import MarkupScene
 from snip_and_mark.canvas.view import MarkupView
 from snip_and_mark.capture.screen_capture import (
@@ -606,6 +606,8 @@ class ScreenSnipOverlay(QWidget):
         self._props_bar.set_default_requested.connect(self._on_set_default)
         self._props_bar.reset_default_requested.connect(self._on_reset_default)
         self._props_bar.sequence_next_changed.connect(self._scene.set_next_sequence_number)
+        self._props_bar.add_leader_requested.connect(self._on_add_leader_requested)
+        self._props_bar.remove_leader_requested.connect(self._on_remove_leader_requested)
         self._props_bar.set_drag_bounds_resolver(self._clamp_bar_drag_pos)
         self._props_bar.user_moved.connect(lambda _pt: self._mark_bar_user_moved("props"))
         self._props_bar.reset_position_requested.connect(lambda: self._reset_bar_position("props"))
@@ -793,12 +795,43 @@ class ScreenSnipOverlay(QWidget):
         selected = self._scene.selected_markup_items()
         if selected:
             primary = selected[0]
-            self._props_bar.set_context(primary.tool_type, primary.style, selected_mode=True)
+            single = len(selected) == 1
+            can_add_ld = single and isinstance(primary, (CalloutItem, TextBoxItem))
+            can_rm_ld = can_add_ld and primary.can_remove_leader()
+            has_ld = single and isinstance(primary, TextBoxItem) and len(primary.leaders) > 0
+            self._props_bar.set_context(
+                primary.tool_type,
+                primary.style,
+                selected_mode=True,
+                can_add_leader=can_add_ld,
+                can_remove_leader=can_rm_ld,
+                has_leaders=has_ld,
+            )
         else:
             tool = self._scene.active_tool
             self._props_bar.set_context(tool, self._scene.get_active_style(tool), selected_mode=False)
         self._props_bar.set_sequence_next(self._scene.next_sequence_number)
         self._position_bars()
+
+    def _on_add_leader_requested(self) -> None:
+        if self._closing or self._scene is None or self._view is None:
+            return
+        if self._view.is_editing_text():
+            self._view.commit_text_edit(clear_selection=False)
+        vp_pt = self._view.viewport().mapFromGlobal(self.cursor().pos())
+        init_tip = self._view.mapToScene(vp_pt) if self._view.viewport().rect().contains(vp_pt) else None
+        if self._scene.start_add_leader(initial_tip=init_tip):
+            self._view.setFocus()
+            self._refresh_props()
+
+    def _on_remove_leader_requested(self) -> None:
+        if self._closing or self._scene is None or self._view is None:
+            return
+        if self._view.is_editing_text():
+            self._view.commit_text_edit(clear_selection=False)
+        if self._scene.remove_selected_leader():
+            self._view.setFocus()
+            self._refresh_props()
 
     def _mark_bar_user_moved(self, which: str) -> None:
         if which == "tools":

@@ -79,13 +79,28 @@ class CalloutItem(BaseMarkupItem):
         self.leaders.append(CalloutLeader(QPointF(tip_pos), knee, True))
         self.update()
 
+    def can_remove_leader(self) -> bool:
+        return len(self.leaders) > 1
+
     def remove_leader(self, index: int = -1) -> bool:
         if len(self.leaders) <= 1:
+            return False
+        if index < -len(self.leaders) or index >= len(self.leaders):
             return False
         self.prepareGeometryChange()
         self.leaders.pop(index)
         self.update()
         return True
+
+    def leader_index_at(self, scene_pos: QPointF, tolerance: float = 10.0) -> int | None:
+        for idx, ld in enumerate(self.leaders):
+            anchor, knee = self._leader_anchor_and_knee(ld)
+            if (
+                point_to_segment_distance(scene_pos, anchor, knee) <= tolerance
+                or point_to_segment_distance(scene_pos, knee, ld.tip) <= tolerance
+            ):
+                return idx
+        return None
 
     def _all_points_rect(self) -> QRectF:
         xs = [self.box_rect.left(), self.box_rect.right()]

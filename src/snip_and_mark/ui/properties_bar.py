@@ -162,6 +162,8 @@ class PropertiesBar(QFrame):
     set_default_requested = Signal(object, MarkupStyle)
     reset_default_requested = Signal(object)
     sequence_next_changed = Signal(int)
+    add_leader_requested = Signal()
+    remove_leader_requested = Signal()
     user_moved = Signal(QPoint)
     reset_position_requested = Signal()
 
@@ -370,6 +372,26 @@ class PropertiesBar(QFrame):
         ag_lay.addWidget(_make_sep())
         layout.addWidget(self.arrow_group)
 
+        # --- Leader Group (Selected Callout / Text Box) ---
+        self.leader_group = QWidget()
+        lg_lay = QHBoxLayout(self.leader_group)
+        lg_lay.setContentsMargins(0, 0, 0, 0)
+        lg_lay.setSpacing(4)
+        self.btn_add_leader = QPushButton("+ Leader")
+        self.btn_add_leader.setFixedHeight(24)
+        self.btn_add_leader.setToolTip(
+            "Add a leader arrow pointing from this box to a target on the snip"
+        )
+        self.btn_add_leader.clicked.connect(self.add_leader_requested.emit)
+        self.btn_remove_leader = QPushButton("- Leader")
+        self.btn_remove_leader.setFixedHeight(24)
+        self.btn_remove_leader.setToolTip("Remove the last leader arrow from this box")
+        self.btn_remove_leader.clicked.connect(self.remove_leader_requested.emit)
+        lg_lay.addWidget(self.btn_add_leader)
+        lg_lay.addWidget(self.btn_remove_leader)
+        lg_lay.addWidget(_make_sep())
+        layout.addWidget(self.leader_group)
+
         # --- Cloud Group ---
         self.cloud_group = QWidget()
         cg_lay = QHBoxLayout(self.cloud_group)
@@ -488,6 +510,9 @@ class PropertiesBar(QFrame):
         tool: ToolType,
         style: MarkupStyle,
         selected_mode: bool = False,
+        can_add_leader: bool = False,
+        can_remove_leader: bool = False,
+        has_leaders: bool = False,
     ) -> None:
         self._updating = True
         try:
@@ -510,8 +535,10 @@ class PropertiesBar(QFrame):
             self.fill_sep.setVisible(has_fill or has_highlight)
             self.text_group.setVisible("text" in caps)
             self.align_group_widget.setVisible("text_align" in caps)
-            self.arrow_group.setVisible("arrow" in caps)
+            self.arrow_group.setVisible("arrow" in caps or has_leaders)
             self.chk_arrow_end.setVisible("arrow_toggle" in caps)
+            self.leader_group.setVisible(can_add_leader)
+            self.btn_remove_leader.setVisible(can_remove_leader)
             self.cloud_group.setVisible("cloud" in caps)
             self.sequence_group.setVisible("sequence" in caps)
             self.blur_group.setVisible("blur" in caps)
