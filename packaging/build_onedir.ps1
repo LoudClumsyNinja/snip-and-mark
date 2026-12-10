@@ -33,6 +33,26 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed with exit code $LASTEXITCODE"
 }
 
+$UnusedPySideFiles = @(
+    "opengl32sw.dll",
+    "Qt6Quick.dll",
+    "Qt6Qml.dll",
+    "Qt6QmlMeta.dll",
+    "Qt6QmlModels.dll",
+    "Qt6QmlWorkerScript.dll",
+    "Qt6VirtualKeyboard.dll",
+    "Qt6Pdf.dll",
+    "Qt6OpenGL.dll",
+    "plugins\imageformats\qpdf.dll",
+    "plugins\platforminputcontexts\qtvirtualkeyboardplugin.dll"
+)
+foreach ($Rel in $UnusedPySideFiles) {
+    $Target = Join-Path "$Root\dist\SnipAndMark\_internal\PySide6" $Rel
+    if (Test-Path $Target) {
+        Remove-Item -Force $Target
+    }
+}
+
 Copy-Item -Force "$Root\LICENSE" "$Root\dist\SnipAndMark\LICENSE"
 Copy-Item -Force "$Root\PRIVACY.md" "$Root\dist\SnipAndMark\PRIVACY.md"
 Copy-Item -Force "$Root\THIRD_PARTY_NOTICES.md" "$Root\dist\SnipAndMark\THIRD_PARTY_NOTICES.md"
