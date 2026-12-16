@@ -29,6 +29,7 @@ def _ensure_app() -> QApplication:
 
 
 def test_parse_hotkey_string() -> None:
+    assert parse_hotkey_string("Ctrl+`") == (0x0002, 0xC0)
     assert parse_hotkey_string("Ctrl+Alt+A") is not None
     assert parse_hotkey_string("Ctrl+Shift+S") is not None
     assert parse_hotkey_string("F1") is not None
@@ -81,7 +82,7 @@ def test_editor_window_defaults_and_pin_reedit(tmp_path: Path) -> None:
     assert restored_items[0].get_text() == "Pinned note"
 
     dlg = SettingsDialog(settings)
-    assert dlg.edit_hotkey.text() == "Ctrl+Alt+A"
+    assert dlg.edit_hotkey.text() == "Ctrl+`"
     pin.close()
     editor.close()
     editor2.close()
@@ -707,20 +708,14 @@ def test_overlay_progressive_escape_copies_to_clipboard_on_final_esc() -> None:
         assert ctrl.is_active() is True
         assert copied == []
 
-        # 2nd Esc: deselect markup, keep TEXTBOX tool ready to place another
+        # 2nd Esc: deselect markup and switch straight to SELECT arrow tool (no repeat-last-tool step)
         app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
         assert scene.selected_markup_items() == []
-        assert scene.active_tool == ToolType.TEXTBOX
-        assert ctrl.is_active() is True
-        assert copied == []
-
-        # 3rd Esc: switch to SELECT arrow tool
-        app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
         assert scene.active_tool == ToolType.SELECT
         assert ctrl.is_active() is True
         assert copied == []
 
-        # 4th Esc: copy snip to clipboard and exit overlay
+        # 3rd Esc: copy snip to clipboard and exit overlay
         app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
         assert ctrl.is_active() is False
         assert cancelled == []
@@ -1070,3 +1065,74 @@ def test_snip_history_20_cap_and_reedit_roundtrip(tmp_path: Path) -> None:
     assert len(reloaded_hist.entries) == 0
     assert list(hist_dir.glob("*_base.png")) == []
     editor.close()
+
+
+def test_f2_toggles_inline_text_editing_like_excel() -> None:
+    from PySide6.QtCore import QEvent, QRectF, Qt
+    from PySide6.QtGui import QKeyEvent
+    from snip_and_mark.canvas.items import TextBoxItem
+    from snip_and_mark.canvas.view import MarkupView
+    from snip_and_mark.config.style import BUILTIN_TOOL_DEFAULTS, ToolType
+
+    app = _ensure_app()
+    img = QImage(420, 260, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(QColor("#FFFFFF"))
+    scene = MarkupScene(img)
+    view = MarkupView(scene)
+    view.resize(420, 260)
+    try:
+        scene.set_active_tool(ToolType.SELECT)
+        tb = TextBoxItem(
+            QRectF(40.0, 40.0, 180.0, 34.0),
+            text="Initial",
+            style=BUILTIN_TOOL_DEFAULTS[ToolType.TEXTBOX],
+        )
+        scene.addItem(tb)
+        tb.setSelected(True)
+        assert view.is_editing_text() is False
+
+        # 1. F2 on selected TextBox enters inline edit with cursor at end of existing text
+        app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F2, Qt.KeyboardModifier.NoModifier))
+        assert view.is_editing_text() is True
+        ed = view._editing_widget
+        assert ed is not None
+        assert ed.textCursor().position() == len("Initial")
+
+        ed.insertPlainText(" Note")
+        assert ed.toPlainText() == "Initial Note"
+
+        # 2. F2 while cursor is inside text box commits & exits while keeping markup selected
+        app.sendEvent(ed, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F2, Qt.KeyboardModifier.NoModifier))
+        assert view.is_editing_text() is False
+        assert tb.get_text() == "Initial Note"
+        assert scene.selected_markup_items() == [tb]
+        assert scene.active_tool == ToolType.SELECT
+
+        # 3. F2 again re-enters cleanly (also test CalloutItem)
+        app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F2, Qt.KeyboardModifier.NoModifier))
+        assert view.is_editing_text() is True
+        view.commit_text_edit()
+
+        callout = CalloutItem(
+            box_rect=QRectF(180.0, 120.0, 140.0, 34.0),
+            leaders=[],
+            text="RFI-12",
+            style=BUILTIN_TOOL_DEFAULTS[ToolType.CALLOUT],
+        )
+        scene.addItem(callout)
+        scene.clearSelection()
+        callout.setSelected(True)
+        scene.set_active_tool(ToolType.CALLOUT)
+
+        app.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F2, Qt.KeyboardModifier.NoModifier))
+        assert view.is_editing_text() is True
+        ed2 = view._editing_widget
+        assert ed2 is not None
+        ed2.insertPlainText(" Rev A")
+        app.sendEvent(ed2, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F2, Qt.KeyboardModifier.NoModifier))
+        assert view.is_editing_text() is False
+        assert callout.get_text() == "RFI-12 Rev A"
+        assert scene.selected_markup_items() == [callout]
+        assert scene.active_tool == ToolType.CALLOUT
+    finally:
+        view.close()

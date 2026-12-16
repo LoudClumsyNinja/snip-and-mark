@@ -13,8 +13,9 @@
   - Added **Copy & Email Snip (`Ctrl+M`)** across `InlineToolBar`, `EditorWindow`, and `PinWindow` (`src/snip_and_mark/platform/win_email.py`), with PNG/JPEG format selection in **Customize App** (`SettingsDialog`) and right-click quick toggle on the Email button.
   - Added **Edit Last Snip & Recent Snips (Last 20)** (`src/snip_and_mark/config/history.py`): automatically caches the last 20 completed snips with full editable vector markups locally under `%APPDATA%\SnipAndMark\history\`, accessible from System Tray (`Edit Last Snip` / `Recent Snips`), the `?` menu, and the right-hand thumbnail panel inside `EditorWindow`.
   - Supports Classic Outlook (`/c ipm.note /a`), Thunderbird (`-compose`), New Outlook (`X-Unsent: 1` `.eml` via `ShellExecuteExW` ProgId dispatch), generic `.eml` desktop mail apps, and browser webmail (`mailto:` + Explorer file highlight + clipboard image).
+  - Updated defaults & keyboard flow: default global hotkey is now ``Ctrl+` `` (with `Suggested HotKeys:` excluding `PrintScreen`), Windows startup defaults to enabled (unpackaged + `AppxManifest.xml` `StartupTask`), `Esc` now steps cleanly in 3 presses (exit text -> Select `V` -> Copy & exit), and `F2` toggles inline text editing on selected text markups like Excel.
   - Updated all Microsoft Store screenshots (including zoomed toolbar tour with `Email (Ctrl+M)` and `+ Leader` on Properties Bar) and built `dist\SnipAndMark_1.1.0.0_x64.msix`.
-  - Automated test suite: `54/54` tests passing (`.\.venv\Scripts\python.exe -m pytest -v`).
+  - Automated test suite: `56/56` tests passing (`.\.venv\Scripts\python.exe -m pytest -v`).
 
 ---
 

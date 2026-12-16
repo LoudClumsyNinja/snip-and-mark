@@ -589,19 +589,13 @@ def test_progressive_escape_from_callout_text_edit(qt_app) -> None:
     assert callout.box_rect.topLeft() == orig_box_pos + QPointF(20.0, 12.0)
     assert len(scene.markup_items()) == 1
 
-    # 2nd Esc: deselects callout while keeping CALLOUT tool ready for another markup
+    # 2nd Esc: deselects callout and switches straight to SELECT (no repeat-last-tool step)
     esc2 = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
     view.keyPressEvent(esc2)
     assert scene.selected_markup_items() == []
-    assert scene.active_tool == ToolType.CALLOUT
-
-    # 3rd Esc: switches tool back to SELECT
-    esc3 = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
-    view.keyPressEvent(esc3)
     assert scene.active_tool == ToolType.SELECT
-    assert scene.selected_markup_items() == []
 
-    # 4th Esc: scene no longer consumes Escape
+    # 3rd Esc: scene no longer consumes Escape
     assert scene.handle_escape() is False
 
 

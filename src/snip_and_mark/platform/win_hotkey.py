@@ -46,6 +46,7 @@ _SPECIAL_VKS: dict[str, int] = {
     "/": 0xBF,
     "\\": 0xDC,
     "`": 0xC0,
+    "~": 0xC0,
 }
 for _i in range(1, 25):
     _SPECIAL_VKS[f"F{_i}"] = 0x6F + _i
@@ -71,7 +72,7 @@ def is_windows_printscreen_snipping_enabled() -> bool:
 
 
 def parse_hotkey_string(shortcut: str) -> Tuple[int, int] | None:
-    """Parse a shortcut string like 'Ctrl+Alt+A' into Win32 (modifiers, vk)."""
+    """Parse a shortcut string like 'Ctrl+`' into Win32 (modifiers, vk)."""
     if not shortcut or not shortcut.strip():
         return None
     parts = [p.strip() for p in shortcut.split("+") if p.strip()]

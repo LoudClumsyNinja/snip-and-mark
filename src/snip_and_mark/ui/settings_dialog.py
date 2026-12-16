@@ -119,7 +119,7 @@ class SettingsDialog(QDialog):
         # Hotkey row
         hk_row = QHBoxLayout()
         self.edit_hotkey = QLineEdit(settings.hotkey)
-        self.edit_hotkey.setPlaceholderText("e.g. Ctrl+Alt+A")
+        self.edit_hotkey.setPlaceholderText("e.g. Ctrl+`")
         self.btn_capture = QPushButton("Capture...")
         self.btn_capture.setCheckable(True)
         self.btn_capture.toggled.connect(self._toggle_capture)
@@ -127,16 +127,18 @@ class SettingsDialog(QDialog):
         hk_row.addWidget(self.btn_capture)
         form.addRow("Global Snip Hotkey:", hk_row)
 
-        # Quick hotkey presets
+        # Suggested hotkey buttons
         presets_row = QHBoxLayout()
         presets_row.setSpacing(5)
-        for preset in ("Ctrl+Alt+A", "Ctrl+Shift+S", "Alt+Q", "F1", "PrintScreen"):
+        self.preset_buttons: list[QPushButton] = []
+        for preset in ("Ctrl+`", "Ctrl+Alt+A", "Ctrl+Shift+S", "Alt+Q", "F1"):
             btn = QPushButton(preset)
             btn.setStyleSheet("padding: 3px 7px; font-size: 8.5pt;")
             btn.clicked.connect(lambda _=False, p=preset: self._apply_preset(p))
             presets_row.addWidget(btn)
+            self.preset_buttons.append(btn)
         presets_row.addStretch(1)
-        form.addRow("Quick Presets:", presets_row)
+        form.addRow("Suggested HotKeys:", presets_row)
 
         self.printscreen_hint_widget, self.btn_printscreen_settings = create_printscreen_hint_widget(self)
         form.addRow("", self.printscreen_hint_widget)
@@ -261,7 +263,7 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "Invalid Hotkey",
-                f"'{hk}' is not a valid hotkey combination.\nExamples: Ctrl+Alt+A, Ctrl+Shift+S, Alt+Q, F1, PrintScreen.",
+                f"'{hk}' is not a valid hotkey combination.\nExamples: Ctrl+`, Ctrl+Alt+A, Ctrl+Shift+S, Alt+Q, F1.",
             )
             return
         self.accepted_hotkey = hk

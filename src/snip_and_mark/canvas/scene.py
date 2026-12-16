@@ -108,7 +108,7 @@ class HandleGripItem(QGraphicsItem):
 
 
 TOOL_HINTS: dict[ToolType, str] = {
-    ToolType.SELECT: "Click to select, drag to move (Shift locks straight), Ctrl+drag to duplicate, drag handles to resize, Alt+Z to fit text box.",
+    ToolType.SELECT: "Click to select, drag to move (Shift locks straight), Ctrl+drag to duplicate, F2 to edit text, Alt+Z to fit box.",
     ToolType.CALLOUT: "Click or drag from target point to place Callout arrow and comment box.",
     ToolType.CLOUD: "Drag to draw a Revision Cloud. Toggle Fill + Highlight in the bar above.",
     ToolType.CLOUD_PLUS: "Step 1: Drag to draw Revision Cloud. Step 2: Move and click to place comment box.",
@@ -487,7 +487,7 @@ class MarkupScene(QGraphicsScene):
             self.update()
 
     def handle_escape(self) -> bool:
-        """Progressive Escape: cancel active draw -> deselect items -> switch to SELECT.
+        """Progressive Escape: cancel active draw -> switch to SELECT (clearing selection) -> deselect in SELECT.
 
         Returns True if Escape was consumed by the scene.
         """
@@ -500,11 +500,13 @@ class MarkupScene(QGraphicsScene):
             self.refresh_handles()
             self.status_hint.emit(TOOL_HINTS.get(self.active_tool, ""))
             return True
+        if self.active_tool != ToolType.SELECT:
+            if self.selected_markup_items():
+                self.clearSelection()
+            self.set_active_tool(ToolType.SELECT)
+            return True
         if self.selected_markup_items():
             self.clearSelection()
-            return True
-        if self.active_tool != ToolType.SELECT:
-            self.set_active_tool(ToolType.SELECT)
             return True
         return False
 

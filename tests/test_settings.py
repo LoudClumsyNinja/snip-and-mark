@@ -9,8 +9,9 @@ from snip_and_mark.config.style import BUILTIN_TOOL_DEFAULTS, MarkupStyle, ToolT
 def test_settings_save_reload_and_reset_tool_defaults(tmp_path: Path) -> None:
     cfg_path = tmp_path / "settings.json"
     mgr = SettingsManager(cfg_path)
-    assert mgr.hotkey == "Ctrl+Alt+A"
+    assert mgr.hotkey == "Ctrl+`"
     assert mgr.email_format == "png"
+    assert mgr.launch_at_startup is True
 
     custom_rect = MarkupStyle(
         show_border=False,
@@ -49,6 +50,7 @@ def test_settings_recovers_from_corrupt_json(tmp_path: Path) -> None:
     cfg_path = tmp_path / "settings.json"
     cfg_path.write_text("{corrupt json!!!", encoding="utf-8")
     mgr = SettingsManager(cfg_path)
-    assert mgr.hotkey == "Ctrl+Alt+A"
+    assert mgr.hotkey == "Ctrl+`"
     assert mgr.email_format == "png"
+    assert mgr.launch_at_startup is True
     assert mgr.get_tool_default(ToolType.CALLOUT) == BUILTIN_TOOL_DEFAULTS[ToolType.CALLOUT]

@@ -582,6 +582,7 @@ class SnipAndMarkApp:
             if self.settings.hotkey != old_hk or not self.hotkey_mgr.is_registered:
                 self._register_hotkey()
         elif is_first_run:
+            set_launch_at_startup(self.settings.launch_at_startup)
             self._show_tray_running_message()
 
     def open_settings(self) -> None:

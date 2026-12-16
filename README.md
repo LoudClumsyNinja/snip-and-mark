@@ -6,7 +6,7 @@ A 100% free, 100% offline Windows desktop snipping and editable vector markup to
 
 ## Features
 
-- **System Tray + Global Hotkey Capture** (default `Ctrl+Alt+A`, customizable in Settings):
+- **System Tray + Global Hotkey Capture** (default ``Ctrl+` ``, customizable in Settings, auto-starts with Windows by default):
   - Multi-monitor DPI-aware frozen screen overlay with crosshair guides, physical pixel dimension badge, and **4x magnifier loupe** with live `#RRGGBB` color readout.
   - Moveable floating toolbar and properties bar (drag the left grip anywhere; double-click to reset).
 - **Editable Vector Markups**:
@@ -16,7 +16,7 @@ A 100% free, 100% offline Windows desktop snipping and editable vector markup to
   - **Vector Shapes & Lines**: Rectangle (`R`), Ellipse (`E`), Arrow (`A`), Line (`L`), Polyline (`N`), Freehand Pen (`P`), True Highlighter (`H`).
   - **Auto-Numbered Sequence Pins (`S`)**: Stamps `1, 2, 3...` circular badges (double-click to edit, adjustable counter).
   - **Blur / Pixelate / Redact (`B`)**: Live pixelation, Gaussian blur, or solid redaction that updates automatically if moved or resized.
-  - **Fast Editing Workflow**: `Ctrl+Drag` duplicates any markup in place, `Shift+Drag` locks movement strictly horizontal or vertical (toggleable mid-drag), and `Esc` steps cleanly out of inline text editing to select, deselect, switch to Select, and copy & exit.
+  - **Fast Editing Workflow**: `Ctrl+Drag` duplicates any markup in place, `Shift+Drag` locks movement strictly horizontal or vertical (toggleable mid-drag), `F2` toggles inline text editing on any selected text box or callout (like Excel), and `Esc` steps cleanly out of text editing -> Select (`V`) -> Copy & exit.
 - **Per-Tool Persistent Defaults**:
   - Customize stroke, fill, highlight mode, font, arrow size, or blur strength in the Properties Bar and click **Set as Default** (or right-click any markup -> *Set as Default for ...*).
 - **Auto-Expanding Overflow Canvas**:
@@ -44,8 +44,9 @@ $env:PYTHONPATH="src"; .\.venv\Scripts\python.exe -m snip_and_mark
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+Alt+A` | Global capture snip (configurable in Settings) |
-| `V` | Select / Edit handles & move |
+| ``Ctrl+` `` | Global capture snip (configurable in Settings) |
+| `V` / `Esc` | Select / Edit handles & move (`Esc`: exit text -> Select -> Copy & exit) |
+| `F2` | Enter or exit inline text editing on selected text box / callout |
 | `Q` | Callout (Arrow + Comment) |
 | `C` / `K` | Revision Cloud / Cloud+ |
 | `A` / `L` / `N` | Arrow / Line / Polyline |

@@ -51,18 +51,18 @@ def _ensure_app() -> QApplication:
 def test_settings_welcome_and_startup_persistence(tmp_path: Path) -> None:
     cfg = tmp_path / "settings.json"
     mgr = SettingsManager(cfg)
-    assert mgr.hotkey == "Ctrl+Alt+A"
+    assert mgr.hotkey == "Ctrl+`"
     assert mgr.first_run_completed is False
-    assert mgr.launch_at_startup is False
+    assert mgr.launch_at_startup is True
 
     mgr.first_run_completed = True
-    mgr.launch_at_startup = True
+    mgr.launch_at_startup = False
     mgr.save()
 
     reloaded = SettingsManager(cfg)
-    assert reloaded.hotkey == "Ctrl+Alt+A"
+    assert reloaded.hotkey == "Ctrl+`"
     assert reloaded.first_run_completed is True
-    assert reloaded.launch_at_startup is True
+    assert reloaded.launch_at_startup is False
 
 
 def test_logging_and_diagnostics(tmp_path: Path) -> None:
@@ -204,14 +204,14 @@ def test_support_and_donate_dialogs(tmp_path: Path, monkeypatch) -> None:
 
     # 5. WelcomeDialog & SettingsDialog
     welcome_dlg = WelcomeDialog(settings)
-    assert welcome_dlg.edit_hotkey.text() == "Ctrl+Alt+A"
+    assert welcome_dlg.edit_hotkey.text() == "Ctrl+`"
     assert welcome_dlg._apply_settings() is True
     assert settings.first_run_completed is True
     welcome_dlg.close()
 
     settings_dlg = SettingsDialog(settings)
     assert "Customize" in settings_dlg.windowTitle()
-    assert settings_dlg.edit_hotkey.text() == "Ctrl+Alt+A"
+    assert settings_dlg.edit_hotkey.text() == "Ctrl+`"
     settings_dlg.close()
 
 
@@ -270,6 +270,8 @@ def test_key_capture_escape_and_presets(tmp_path: Path) -> None:
     assert captured == []
 
     sd = SettingsDialog(settings)
+    assert [b.text() for b in sd.preset_buttons] == ["Ctrl+`", "Ctrl+Alt+A", "Ctrl+Shift+S", "Alt+Q", "F1"]
+    assert sd.chk_startup.isChecked() is True
     sd.btn_capture.setChecked(True)
     assert sd.btn_capture.isChecked() is True
     sd._apply_preset("F1")
@@ -278,10 +280,12 @@ def test_key_capture_escape_and_presets(tmp_path: Path) -> None:
     sd.close()
 
     wd = WelcomeDialog(settings)
+    assert [b.text() for b in wd.preset_buttons] == ["Ctrl+`", "Ctrl+Alt+A", "Ctrl+Shift+S", "Alt+Q", "F1"]
+    assert wd.chk_startup.isChecked() is True
     wd.btn_capture.setChecked(True)
-    wd._apply_preset("PrintScreen")
+    wd._apply_preset("Ctrl+Alt+A")
     assert wd.btn_capture.isChecked() is False
-    assert wd.edit_hotkey.text() == "PrintScreen"
+    assert wd.edit_hotkey.text() == "Ctrl+Alt+A"
     wd.close()
 
 

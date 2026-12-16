@@ -20,13 +20,13 @@ class SettingsManager:
 
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = config_path or default_config_path()
-        self.hotkey: str = "Ctrl+Alt+A"
+        self.hotkey: str = "Ctrl+`"
         self.overflow_bg: str = "white"  # "white" | "transparent" | "dark"
         self.email_format: str = "png"  # "png" | "jpg"
         self.last_save_dir: str = ""
         self.minimize_to_tray: bool = True
         self.first_run_completed: bool = False
-        self.launch_at_startup: bool = False
+        self.launch_at_startup: bool = True
         self.tool_defaults: dict[str, dict[str, Any]] = {}
         self.load()
 

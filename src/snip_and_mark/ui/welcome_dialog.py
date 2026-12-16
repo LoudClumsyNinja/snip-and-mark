@@ -97,13 +97,15 @@ class WelcomeDialog(QDialog):
 
         presets_row = QHBoxLayout()
         presets_row.setSpacing(5)
-        for preset in ("Ctrl+Alt+A", "Alt+Shift+S", "F1", "PrintScreen"):
+        self.preset_buttons: list[QPushButton] = []
+        for preset in ("Ctrl+`", "Ctrl+Alt+A", "Ctrl+Shift+S", "Alt+Q", "F1"):
             btn = QPushButton(preset)
             btn.setStyleSheet("padding: 3px 7px; font-size: 8.5pt;")
             btn.clicked.connect(lambda _=False, p=preset: self._apply_preset(p))
             presets_row.addWidget(btn)
+            self.preset_buttons.append(btn)
         presets_row.addStretch(1)
-        form.addRow("Presets:", presets_row)
+        form.addRow("Suggested HotKeys:", presets_row)
 
         self.printscreen_hint_widget, self.btn_printscreen_settings = create_printscreen_hint_widget(self)
         form.addRow("", self.printscreen_hint_widget)

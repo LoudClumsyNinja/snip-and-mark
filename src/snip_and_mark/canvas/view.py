@@ -42,12 +42,25 @@ class _InlinePlainTextEdit(QPlainTextEdit):
     cancel_requested = Signal()
     autosize_requested = Signal()
 
+    def event(self, ev: QEvent) -> bool:
+        if (
+            ev.type() == QEvent.Type.ShortcutOverride
+            and isinstance(ev, QKeyEvent)
+            and ev.key() == Qt.Key.Key_F2
+            and ev.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            ev.accept()
+            return True
+        return super().event(ev)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Z and (event.modifiers() & Qt.KeyboardModifier.AltModifier):
             self.autosize_requested.emit()
             event.accept()
             return
-        if event.key() == Qt.Key.Key_Escape:
+        if event.key() == Qt.Key.Key_Escape or (
+            event.key() == Qt.Key.Key_F2 and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
             self.cancel_requested.emit()
             event.accept()
             return
@@ -70,8 +83,21 @@ class _InlineLineEdit(QLineEdit):
     commit_requested = Signal()
     cancel_requested = Signal()
 
+    def event(self, ev: QEvent) -> bool:
+        if (
+            ev.type() == QEvent.Type.ShortcutOverride
+            and isinstance(ev, QKeyEvent)
+            and ev.key() == Qt.Key.Key_F2
+            and ev.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            ev.accept()
+            return True
+        return super().event(ev)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Escape:
+        if event.key() == Qt.Key.Key_Escape or (
+            event.key() == Qt.Key.Key_F2 and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
             self.cancel_requested.emit()
             event.accept()
             return
@@ -122,6 +148,10 @@ class MarkupView(QGraphicsView):
         self._autosize_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         self._autosize_shortcut.activated.connect(self.autosize_selected_text_boxes)
 
+        self._f2_edit_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F2), self)
+        self._f2_edit_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._f2_edit_shortcut.activated.connect(self.toggle_text_edit_for_selection)
+
         scene.request_text_edit.connect(self.start_text_edit)
 
     def set_overlay_transparent(self, enabled: bool) -> None:
@@ -143,6 +173,19 @@ class MarkupView(QGraphicsView):
 
     def is_editing_text(self) -> bool:
         return self._editing_item is not None
+
+    def toggle_text_edit_for_selection(self) -> bool:
+        if self.is_editing_text():
+            self.commit_text_edit(clear_selection=False)
+            return True
+        sc = self.markup_scene()
+        if sc._pending_phase is not None or sc._drag_mode is not None:
+            return False
+        selected = sc.selected_markup_items()
+        if len(selected) == 1 and selected[0].supports_text():
+            self.start_text_edit(selected[0])
+            return True
+        return False
 
     # ------------------------------------------------------------------
     # Zoom & Pan
@@ -510,7 +553,7 @@ class MarkupView(QGraphicsView):
         menu = QMenu(self)
 
         if len(selected) == 1 and primary.supports_text():
-            act_edit = menu.addAction("Edit Text")
+            act_edit = menu.addAction("Edit Text\tF2")
             act_edit.triggered.connect(lambda: self.start_text_edit(primary))
 
         if any(it.supports_text() and not isinstance(it, SequencePinItem) for it in selected):
@@ -599,6 +642,11 @@ class MarkupView(QGraphicsView):
             event.accept()
             return
 
+        if key == Qt.Key.Key_F2 and mods == Qt.KeyboardModifier.NoModifier:
+            if self.toggle_text_edit_for_selection():
+                event.accept()
+                return
+
         if key == Qt.Key.Key_Escape:
             if sc.handle_escape():
                 event.accept()
@@ -676,6 +724,14 @@ class MarkupView(QGraphicsView):
         super().keyReleaseEvent(event)
 
     def event(self, ev: QEvent) -> bool:
+        if (
+            ev.type() == QEvent.Type.ShortcutOverride
+            and isinstance(ev, QKeyEvent)
+            and ev.key() == Qt.Key.Key_F2
+            and ev.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            ev.accept()
+            return True
         if ev.type() == QEvent.Type.Resize:
             self._reposition_inline_editor()
         return super().event(ev)
