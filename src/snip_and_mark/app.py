@@ -10,12 +10,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPen
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QIcon, QImage, QPainter, QPen
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QSystemTrayIcon
 
 from snip_and_mark.capture.snip_overlay import SnipSessionController
+from snip_and_mark.config.history import SnipHistoryManager
 from snip_and_mark.config.links import APP_NAME
 from snip_and_mark.config.logger import copy_image_to_clipboard_with_retry, setup_logging
 from snip_and_mark.config.settings import SettingsManager
@@ -151,6 +152,7 @@ class SnipAndMarkApp:
         self.qt_app.setWindowIcon(make_app_icon())
 
         self.settings = SettingsManager()
+        self.history = SnipHistoryManager()
         self._editor: EditorWindow | None = None
         self._instance_mutex = instance_mutex
 
@@ -186,8 +188,11 @@ class SnipAndMarkApp:
 
     def _get_editor(self) -> EditorWindow:
         if self._editor is None:
-            ed = EditorWindow(self.settings)
-            ed.load_captured_image(make_welcome_canvas(self.settings.hotkey))
+            ed = EditorWindow(self.settings, history=self.history)
+            if self.history.entries:
+                ed.load_latest_from_history()
+            else:
+                ed.load_captured_image(make_welcome_canvas(self.settings.hotkey))
             ed.hide()
             ed.new_snip_requested.connect(self.start_snip)
             ed.pin_requested.connect(self._on_editor_pin_requested)
@@ -255,6 +260,17 @@ class SnipAndMarkApp:
         self.act_tray_snip = menu.addAction(f"New Snip ({self.settings.hotkey})")
         self.act_tray_snip.triggered.connect(self.start_snip)
 
+        self.act_tray_edit_last = menu.addAction(
+            make_tool_icon("history", "#60A5FA"), "Edit Last Snip"
+        )
+        self.act_tray_edit_last.triggered.connect(self.edit_last_snip)
+
+        self.recent_tray_menu = menu.addMenu(
+            make_tool_icon("history", "#93C5FD"), "Recent Snips (Last 20)"
+        )
+        self.recent_tray_menu.aboutToShow.connect(self._populate_recent_tray_menu)
+        menu.aboutToShow.connect(self._sync_tray_history_actions)
+
         act_open = menu.addAction("Open Editor")
         act_open.triggered.connect(self.show_editor)
 
@@ -297,6 +313,7 @@ class SnipAndMarkApp:
         self.snip_controller.pinned.connect(self._on_inline_pinned)
         self.snip_controller.save_requested.connect(self._on_inline_save)
         self.snip_controller.email_requested.connect(self._on_inline_email)
+        self.snip_controller.snip_recorded.connect(self._on_snip_recorded)
         self.snip_controller.menu_action_requested.connect(self.open_support_action)
         self.snip_controller.cancelled.connect(self._on_snip_cancelled)
 
@@ -327,9 +344,52 @@ class SnipAndMarkApp:
 
     def show_editor(self) -> None:
         ed = self._get_editor()
+        if ed._active_history_id is None and self.history.entries:
+            ed.load_latest_from_history()
         ed.show()
         ed.raise_()
         ed.activateWindow()
+
+    def edit_last_snip(self) -> None:
+        self._editing_pin_origin = None
+        ed = self._get_editor()
+        if self.history.entries:
+            ed.load_latest_from_history()
+        else:
+            ed.show()
+            ed.raise_()
+            ed.activateWindow()
+            ed.toast.show_message("No recent snips yet - capture a snip first!")
+
+    def open_history_snip(self, entry_id: str) -> None:
+        self._editing_pin_origin = None
+        ed = self._get_editor()
+        ed.load_history_entry(entry_id)
+
+    def _sync_tray_history_actions(self) -> None:
+        count = len(self.history.entries)
+        self.act_tray_edit_last.setEnabled(count > 0)
+        self.recent_tray_menu.setTitle(f"Recent Snips ({count}/{self.history.max_entries})")
+
+    def _populate_recent_tray_menu(self) -> None:
+        self.recent_tray_menu.clear()
+        if not self.history.entries:
+            empty = self.recent_tray_menu.addAction("No recent snips yet")
+            empty.setEnabled(False)
+            return
+        for idx, entry in enumerate(self.history.entries, start=1):
+            icon = QIcon(self.history.get_thumbnail_pixmap(entry.entry_id, QSize(48, 32)))
+            act = self.recent_tray_menu.addAction(icon, entry.display_label(idx))
+            act.triggered.connect(lambda _=False, eid=entry.entry_id: self.open_history_snip(eid))
+        self.recent_tray_menu.addSeparator()
+        act_clear = self.recent_tray_menu.addAction("Clear Recent Snips")
+        act_clear.triggered.connect(self.history.clear)
+
+    def _on_snip_recorded(self, doc_state: dict[str, Any], image: QImage, source_action: str) -> None:
+        try:
+            self.history.record_snip(doc_state, preview_image=image, source_action=source_action)
+        except Exception as exc:
+            _logger.warning("Could not record snip to local history: %s", exc)
 
     def _paste_and_show(self) -> None:
         self._editing_pin_origin = None
@@ -478,7 +538,9 @@ class SnipAndMarkApp:
 
     def open_support_action(self, action_id: str) -> None:
         parent = self._active_dialog_parent()
-        if action_id == "help":
+        if action_id == "recent_snips":
+            self.edit_last_snip()
+        elif action_id == "help":
             dlg = HelpDialog(self.settings, parent)
             dlg.suggest_requested.connect(lambda: self.open_support_action("suggest"))
             dlg.donate_requested.connect(lambda: self.open_support_action("donate"))

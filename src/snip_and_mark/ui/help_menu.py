@@ -57,6 +57,13 @@ class HelpMenuButton(QToolButton):
                 "QMenu::separator { height: 1px; background: #374151; margin: 4px 8px; }"
             )
 
+        act_recent = self._menu.addAction(
+            make_tool_icon("history", "#60A5FA"), "Edit Last Snip / Recent Snips..."
+        )
+        act_recent.triggered.connect(lambda: self.action_triggered.emit("recent_snips"))
+
+        self._menu.addSeparator()
+
         act_help = self._menu.addAction(make_tool_icon("help"), "Help && Shortcuts")
         act_help.triggered.connect(lambda: self.action_triggered.emit("help"))
 

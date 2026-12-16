@@ -1009,3 +1009,64 @@ def test_email_button_and_format_override_across_ui(tmp_path: Path, monkeypatch)
 
     pin.close()
     editor.close()
+
+
+def test_snip_history_20_cap_and_reedit_roundtrip(tmp_path: Path) -> None:
+    from PySide6.QtCore import QRectF
+    from snip_and_mark.config.history import SnipHistoryManager
+
+    _ensure_app()
+    hist_dir = tmp_path / "history"
+    hist = SnipHistoryManager(history_dir=hist_dir, max_entries=20)
+    settings = SettingsManager(tmp_path / "settings.json")
+
+    first_ids: list[str] = []
+    for i in range(22):
+        img = QImage(140, 90, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(QColor("#F8FAFC"))
+        scene = MarkupScene(img)
+        c = CalloutItem(
+            box_rect=QRectF(20.0, 20.0, 90.0, 32.0),
+            leaders=[],
+            text=f"Snip #{i}",
+            style=scene.get_active_style(ToolType.CALLOUT),
+        )
+        scene.addItem(c)
+        eid = hist.record_snip(
+            scene.serialize_document(),
+            preview_image=scene.render_export_image(),
+            source_action="copy",
+        )
+        first_ids.append(eid)
+
+    assert len(hist.entries) == 20
+    # Oldest 2 snips must be pruned from index and disk
+    assert not (hist_dir / f"{first_ids[0]}_base.png").exists()
+    assert not (hist_dir / f"{first_ids[1]}_base.png").exists()
+    assert hist.entries[0].entry_id == first_ids[-1]
+
+    # Reload manager from disk to verify persistence
+    reloaded_hist = SnipHistoryManager(history_dir=hist_dir, max_entries=20)
+    assert len(reloaded_hist.entries) == 20
+    assert reloaded_hist.entries[0].entry_id == first_ids[-1]
+
+    # Reopen latest copied snip in EditorWindow, edit vector text, re-copy -> updates in place
+    editor = EditorWindow(settings, history=reloaded_hist)
+    assert editor.load_latest_from_history() is True
+    assert editor.recent_list.count() == 20
+    items = editor.scene.markup_items()
+    assert len(items) == 1 and isinstance(items[0], CalloutItem)
+    assert items[0].get_text() == "Snip #21"
+
+    items[0].set_text("Updated dimension")
+    editor.copy_to_clipboard()
+    assert len(reloaded_hist.entries) == 20
+
+    updated_doc = reloaded_hist.load_document(first_ids[-1])
+    assert updated_doc is not None
+    assert updated_doc["items"][0]["text"] == "Updated dimension"
+
+    reloaded_hist.clear()
+    assert len(reloaded_hist.entries) == 0
+    assert list(hist_dir.glob("*_base.png")) == []
+    editor.close()

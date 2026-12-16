@@ -945,22 +945,25 @@ class ScreenSnipOverlay(QWidget):
         if self._scene is None:
             return
         self._commit_if_editing()
+        doc = self._scene.serialize_document()
         img = self._scene.render_export_image()
-        self.controller.finish_copy(img)
+        self.controller.finish_copy(img, doc=doc)
 
     def _do_save(self) -> None:
         if self._scene is None:
             return
         self._commit_if_editing()
+        doc = self._scene.serialize_document()
         img = self._scene.render_export_image()
-        self.controller.finish_save(img)
+        self.controller.finish_save(img, doc=doc)
 
     def _do_email(self, fmt_override: str = "") -> None:
         if self._scene is None:
             return
         self._commit_if_editing()
+        doc = self._scene.serialize_document()
         img = self._scene.render_export_image()
-        self.controller.finish_email(img, fmt_override)
+        self.controller.finish_email(img, fmt_override, doc=doc)
 
     def _on_help_action_requested(self, action_id: str) -> None:
         if self._scene is not None and len(self._scene.markup_items()) > 0:
@@ -1154,6 +1157,7 @@ class SnipSessionController(QObject):
     pinned = Signal(QImage, dict, QPoint, float)
     save_requested = Signal(QImage)
     email_requested = Signal(QImage, str)
+    snip_recorded = Signal(dict, QImage, str)
     menu_action_requested = Signal(str)
     cancelled = Signal()
 
@@ -1201,22 +1205,33 @@ class SnipSessionController(QObject):
         self._close_overlay()
         QTimer.singleShot(40, lambda: self.menu_action_requested.emit(action_id))
 
-    def finish_copy(self, image: QImage) -> None:
+    def finish_copy(self, image: QImage, doc: dict[str, Any] | None = None) -> None:
         if not self._active:
             return
         self._close_overlay()
+        if doc is not None:
+            self.snip_recorded.emit(doc, image, "copy")
         self.copied.emit(image)
 
-    def finish_save(self, image: QImage) -> None:
+    def finish_save(self, image: QImage, doc: dict[str, Any] | None = None) -> None:
         if not self._active:
             return
         self._close_overlay()
+        if doc is not None:
+            self.snip_recorded.emit(doc, image, "save")
         self.save_requested.emit(image)
 
-    def finish_email(self, image: QImage, fmt_override: str = "") -> None:
+    def finish_email(
+        self,
+        image: QImage,
+        fmt_override: str = "",
+        doc: dict[str, Any] | None = None,
+    ) -> None:
         if not self._active:
             return
         self._close_overlay()
+        if doc is not None:
+            self.snip_recorded.emit(doc, image, "email")
         self.email_requested.emit(image, fmt_override)
 
     def finish_pin(
@@ -1229,6 +1244,7 @@ class SnipSessionController(QObject):
         if not self._active:
             return
         self._close_overlay()
+        self.snip_recorded.emit(doc_state, image, "pin")
         self.pinned.emit(image, doc_state, global_pos, dpr)
 
     def cancel(self) -> None:

@@ -11,6 +11,7 @@
 - **`v1.0.0` (LIVE in Microsoft Store):** Passed certification and published on `12/14/2026` (`CyrenicSystems.SnipMark`, `Version="1.0.0.0"`, LGPLv3 `--onedir` `.msix`, `38.89 MiB`). Tagged on GitHub as `v1.0.0`.
 - **`v1.1.0` (Prepared for Store Submission 2):**
   - Added **Copy & Email Snip (`Ctrl+M`)** across `InlineToolBar`, `EditorWindow`, and `PinWindow` (`src/snip_and_mark/platform/win_email.py`), with PNG/JPEG format selection in **Customize App** (`SettingsDialog`) and right-click quick toggle on the Email button.
+  - Added **Edit Last Snip & Recent Snips (Last 20)** (`src/snip_and_mark/config/history.py`): automatically caches the last 20 completed snips with full editable vector markups locally under `%APPDATA%\SnipAndMark\history\`, accessible from System Tray (`Edit Last Snip` / `Recent Snips`), the `?` menu, and the right-hand thumbnail panel inside `EditorWindow`.
   - Supports Classic Outlook (`/c ipm.note /a`), Thunderbird (`-compose`), New Outlook (`X-Unsent: 1` `.eml` via `ShellExecuteExW` ProgId dispatch), generic `.eml` desktop mail apps, and browser webmail (`mailto:` + Explorer file highlight + clipboard image).
   - Updated all Microsoft Store screenshots (including zoomed toolbar tour with `Email (Ctrl+M)` and `+ Leader` on Properties Bar) and built `dist\SnipAndMark_1.1.0.0_x64.msix`.
   - Automated test suite: `54/54` tests passing (`.\.venv\Scripts\python.exe -m pytest -v`).

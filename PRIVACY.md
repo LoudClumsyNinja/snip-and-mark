@@ -10,6 +10,7 @@
 
 ## 2. Local Storage
 - Your customized hotkey, per-tool styling defaults, and export preferences are stored locally in `%APPDATA%\SnipAndMark\settings.json`.
+- Up to your 20 most recent snips and their editable vector markups are cached strictly on your local computer in `%APPDATA%\SnipAndMark\history\` so you can reopen and modify recent snips offline, and can be cleared anytime with one click.
 - Optional local error logs are stored in `%APPDATA%\SnipAndMark\logs\app.log` solely for your own troubleshooting and are never sent anywhere unless you explicitly choose to copy and share them when reporting an issue.
 
 ## 3. External Links

@@ -23,6 +23,8 @@ A 100% free, 100% offline Windows desktop snipping and editable vector markup to
   - Place callouts outside the screenshot edges; exported/copied images automatically expand only the overflowing sides with your chosen Margin Background (`White`, `Transparent`, or `Dark`).
 - **Copy & Email Snip (`Ctrl+M`)**:
   - One click copies your annotated snip to the clipboard, saves a clean PNG or JPEG copy, and opens a new draft email in your default Windows email app with the snip attached (right-click the Email button or open Customize App to choose PNG vs. JPEG).
+- **Edit Last Snip & Recent Snips (Last 20)**:
+  - Every completed snip (Copy, Save, Email, or Pin) saves its editable vector markups locally (up to the last 20 snips). Right-click the System Tray icon (`Edit Last Snip` or `Recent Snips`) or click `? -> Edit Last Snip / Recent Snips...` anytime to modify existing markups or add new ones without re-snipping.
 - **Pin to Screen (`Ctrl+P`)**:
   - Float annotated snips always-on-top right in place; scroll to scale (`10%` to `400%`), `Ctrl+Scroll` to adjust opacity, right-click to **Edit Markups in Editor** with all vector items intact.
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QShortcut
+from PySide6.QtGui import QGuiApplication, QIcon, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QSizePolicy,
@@ -26,6 +28,7 @@ from PySide6.QtWidgets import (
 from snip_and_mark.canvas.items import BaseMarkupItem, CalloutItem, TextBoxItem
 from snip_and_mark.canvas.scene import MarkupScene
 from snip_and_mark.canvas.view import MarkupView
+from snip_and_mark.config.history import MAX_RECENT_SNIPS, SnipHistoryManager
 from snip_and_mark.config.logger import copy_image_to_clipboard_with_retry
 from snip_and_mark.config.settings import SettingsManager
 from snip_and_mark.config.style import (
@@ -98,14 +101,23 @@ class EditorWindow(QMainWindow):
     settings_requested = Signal()
     help_action_requested = Signal(str)
 
-    def __init__(self, settings: SettingsManager, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        settings: SettingsManager,
+        history: SnipHistoryManager | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.history = history
         self.force_quit: bool = False
+        self._active_history_id: str | None = None
+        self._loading_history: bool = False
+        self._dirty_history: bool = False
 
         self.setWindowTitle("Snip & Mark")
         self.setWindowIcon(make_app_icon())
-        self.resize(1220, 800)
+        self.resize(1340, 800)
 
         self.scene = MarkupScene(parent=self)
         self.scene.overflow_bg = settings.overflow_bg
@@ -113,7 +125,7 @@ class EditorWindow(QMainWindow):
 
         self.view = MarkupView(self.scene, self)
 
-        # Central container: [Left Tool Palette] + [Properties Bar / Canvas]
+        # Central container: [Properties Bar] + [Left Tool Palette | Canvas | Right Recent Snips Panel]
         central = QWidget(self)
         central_layout = QVBoxLayout(central)
         central_layout.setContentsMargins(0, 0, 0, 0)
@@ -130,6 +142,9 @@ class EditorWindow(QMainWindow):
         self.tool_palette = self._build_tool_palette()
         body_layout.addWidget(self.tool_palette)
         body_layout.addWidget(self.view, 1)
+        self.recent_panel = self._build_recent_panel()
+        body_layout.addWidget(self.recent_panel)
+        self.recent_panel.setVisible(self.history is not None)
 
         central_layout.addWidget(body, 1)
         self.setCentralWidget(central)
@@ -140,6 +155,10 @@ class EditorWindow(QMainWindow):
         self._build_status_bar()
         self._wire_signals()
         self._setup_shortcuts()
+
+        if self.history is not None:
+            self.history.changed.connect(self.refresh_recent_snips)
+            self.refresh_recent_snips()
 
         self.scene.set_active_tool(ToolType.CALLOUT)
         self._on_scene_tool_changed(self.scene.active_tool)
@@ -183,6 +202,14 @@ class EditorWindow(QMainWindow):
         )
         add_btn("open", "Open", "Open image file (Ctrl+O)", self.open_image_file)
         add_btn("paste", "Paste", "Paste image from clipboard (Ctrl+V)", self.paste_from_clipboard)
+        self.btn_recent_toggle = add_btn(
+            "history",
+            "Recent",
+            "Show or hide your last 20 snips to re-edit markups",
+            self._toggle_recent_panel,
+        )
+        self.btn_recent_toggle.setCheckable(True)
+        self.btn_recent_toggle.setChecked(self.history is not None)
 
         tb.addSeparator()
 
@@ -296,6 +323,160 @@ class EditorWindow(QMainWindow):
         lay.addStretch(1)
         return panel
 
+    def _build_recent_panel(self) -> QWidget:
+        panel = QFrame(self)
+        panel.setObjectName("RecentSnipsPanel")
+        panel.setFixedWidth(226)
+        panel.setStyleSheet(
+            "QFrame#RecentSnipsPanel {"
+            " background-color: #181B21;"
+            " border-left: 1px solid #343944;"
+            "}"
+        )
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(2, 0, 2, 0)
+        self.lbl_recent_header = QLabel(f"Recent Snips (0/{MAX_RECENT_SNIPS})")
+        self.lbl_recent_header.setStyleSheet("font-weight: 700; color: #93C5FD; font-size: 9.5pt;")
+        hdr.addWidget(self.lbl_recent_header, 1)
+
+        self.btn_clear_recent = QToolButton(panel)
+        self.btn_clear_recent.setText("Clear")
+        self.btn_clear_recent.setToolTip("Clear saved recent snips history")
+        self.btn_clear_recent.setStyleSheet(
+            "QToolButton { color: #9CA3AF; border: 1px solid #374151; border-radius: 3px; padding: 2px 6px; font-size: 8.5pt; }"
+            "QToolButton:hover { color: #F9FAFB; background-color: #374151; }"
+        )
+        self.btn_clear_recent.clicked.connect(self._on_clear_recent)
+        hdr.addWidget(self.btn_clear_recent)
+        lay.addLayout(hdr)
+
+        self.lbl_recent_empty = QLabel(
+            "Your last 20 snips appear here automatically so you can reopen and modify or add markups anytime."
+        )
+        self.lbl_recent_empty.setWordWrap(True)
+        self.lbl_recent_empty.setStyleSheet("color: #9CA3AF; font-size: 8.5pt; padding: 6px 2px;")
+        lay.addWidget(self.lbl_recent_empty)
+
+        self.recent_list = QListWidget(panel)
+        self.recent_list.setIconSize(QSize(68, 44))
+        self.recent_list.setSpacing(3)
+        self.recent_list.setStyleSheet(
+            "QListWidget { background-color: #14171C; border: 1px solid #2A2F3A; border-radius: 4px; outline: none; }"
+            "QListWidget::item { color: #E5E7EB; padding: 5px 6px; border-radius: 3px; font-size: 8.5pt; }"
+            "QListWidget::item:hover { background-color: #252A34; }"
+            "QListWidget::item:selected { background-color: #1D4ED8; color: #FFFFFF; }"
+        )
+        self.recent_list.itemClicked.connect(self._on_recent_item_clicked)
+        lay.addWidget(self.recent_list, 1)
+        return panel
+
+    def _toggle_recent_panel(self) -> None:
+        show = self.btn_recent_toggle.isChecked()
+        self.recent_panel.setVisible(show)
+        if show:
+            self.refresh_recent_snips()
+
+    def refresh_recent_snips(self) -> None:
+        if self.history is None:
+            self.lbl_recent_header.setText(f"Recent Snips (0/{MAX_RECENT_SNIPS})")
+            self.recent_list.clear()
+            self.lbl_recent_empty.setVisible(True)
+            self.btn_clear_recent.setEnabled(False)
+            return
+
+        entries = self.history.entries
+        cap = self.history.max_entries
+        self.lbl_recent_header.setText(f"Recent Snips ({len(entries)}/{cap})")
+        self.lbl_recent_empty.setVisible(len(entries) == 0)
+        self.btn_clear_recent.setEnabled(len(entries) > 0)
+
+        self.recent_list.blockSignals(True)
+        self.recent_list.clear()
+        for idx, entry in enumerate(entries, start=1):
+            label = f"#{idx} • {entry.formatted_time()}\n{entry.width}×{entry.height} • {entry.markup_label()}"
+            item = QListWidgetItem(
+                QIcon(self.history.get_thumbnail_pixmap(entry.entry_id, QSize(68, 44))),
+                label,
+            )
+            item.setData(Qt.ItemDataRole.UserRole, entry.entry_id)
+            item.setToolTip(entry.display_label(idx))
+            self.recent_list.addItem(item)
+            if entry.entry_id == self._active_history_id:
+                self.recent_list.setCurrentItem(item)
+        self.recent_list.blockSignals(False)
+
+    def _on_recent_item_clicked(self, item: QListWidgetItem) -> None:
+        entry_id = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        if entry_id:
+            self.load_history_entry(entry_id)
+
+    def _on_clear_recent(self) -> None:
+        if self.history is None:
+            return
+        self._active_history_id = None
+        self._dirty_history = False
+        self.history.clear()
+        self.toast.show_message("Cleared recent snips history")
+
+    def _sync_active_history_if_dirty(self) -> None:
+        if (
+            self.history is None
+            or not self._dirty_history
+            or not self._active_history_id
+            or not self.history.has_entry(self._active_history_id)
+        ):
+            return
+        if self.view.is_editing_text():
+            self.view.commit_text_edit()
+        doc = self.scene.serialize_document()
+        img = self.scene.render_export_image()
+        self._dirty_history = False
+        self.history.update_snip(self._active_history_id, doc, preview_image=img)
+
+    def _record_or_update_history(self, rendered_img: QImage, source_action: str = "editor") -> None:
+        if self.history is None or self.scene.base_image.isNull():
+            return
+        doc = self.scene.serialize_document()
+        self._dirty_history = False
+        if self._active_history_id and self.history.has_entry(self._active_history_id):
+            self.history.update_snip(self._active_history_id, doc, preview_image=rendered_img)
+        else:
+            self._active_history_id = self.history.record_snip(
+                doc,
+                preview_image=rendered_img,
+                source_action=source_action,
+            )
+
+    def load_history_entry(self, entry_id: str) -> bool:
+        if self.history is None:
+            return False
+        if entry_id != self._active_history_id:
+            self._sync_active_history_if_dirty()
+        doc = self.history.load_document(entry_id)
+        if doc is None:
+            self.toast.show_message("Could not open that recent snip")
+            return False
+        self._loading_history = True
+        try:
+            self._active_history_id = entry_id
+            self._dirty_history = False
+            self.load_document(doc, preserve_history_id=True)
+            self.recent_panel.setVisible(True)
+            self.btn_recent_toggle.setChecked(True)
+            self.refresh_recent_snips()
+        finally:
+            self._loading_history = False
+        return True
+
+    def load_latest_from_history(self) -> bool:
+        if self.history is None or not self.history.entries:
+            return False
+        return self.load_history_entry(self.history.entries[0].entry_id)
+
     def _build_status_bar(self) -> None:
         sb = self.statusBar()
         self.lbl_hint = QLabel("")
@@ -317,7 +498,7 @@ class EditorWindow(QMainWindow):
 
         self.scene.undo_stack.canUndoChanged.connect(self.btn_undo.setEnabled)
         self.scene.undo_stack.canRedoChanged.connect(self.btn_redo.setEnabled)
-        self.scene.undo_stack.indexChanged.connect(lambda _idx: self._refresh_properties_bar())
+        self.scene.undo_stack.indexChanged.connect(self._on_undo_index_changed)
 
         self.view.zoom_changed.connect(self._on_zoom_changed)
         self.view.set_default_from_item_requested.connect(self._on_set_default_from_item)
@@ -388,6 +569,11 @@ class EditorWindow(QMainWindow):
         self._refresh_properties_bar()
 
     def _on_selection_changed(self, _items: list) -> None:
+        self._refresh_properties_bar()
+
+    def _on_undo_index_changed(self, _idx: int) -> None:
+        if not self._loading_history and self._active_history_id is not None:
+            self._dirty_history = True
         self._refresh_properties_bar()
 
     def _refresh_properties_bar(self) -> None:
@@ -481,15 +667,23 @@ class EditorWindow(QMainWindow):
     def load_captured_image(self, image: QImage) -> None:
         if self.view.is_editing_text():
             self.view.cancel_text_edit()
+        self._sync_active_history_if_dirty()
+        self._active_history_id = None
+        self._dirty_history = False
         self.scene.set_base_image(image, clear_markups=True)
+        self.refresh_recent_snips()
         self.show()
         self.raise_()
         self.activateWindow()
         QTimer.singleShot(0, self.view.fit_to_window)
 
-    def load_document(self, doc_state: dict[str, Any]) -> None:
+    def load_document(self, doc_state: dict[str, Any], preserve_history_id: bool = False) -> None:
         if self.view.is_editing_text():
             self.view.cancel_text_edit()
+        if not preserve_history_id:
+            self._sync_active_history_if_dirty()
+            self._active_history_id = None
+            self._dirty_history = False
         self.scene.load_document(doc_state)
         self._refresh_properties_bar()
         self.show()
@@ -527,6 +721,7 @@ class EditorWindow(QMainWindow):
         if self.view.is_editing_text():
             self.view.commit_text_edit()
         img = self.scene.render_export_image()
+        self._record_or_update_history(img, source_action="copy")
         if copy_image_to_clipboard_with_retry(img):
             self.toast.show_message(f"Copied to clipboard ({img.width()} × {img.height()})")
         else:
@@ -550,6 +745,7 @@ class EditorWindow(QMainWindow):
             logging.getLogger("snip_and_mark").warning("Editor failed to save image to %s", path)
             self.toast.show_message("Failed to save image")
             return
+        self._record_or_update_history(img, source_action="save")
         self.settings.last_save_dir = str(Path(path).parent)
         self.settings.save()
         self.toast.show_message(f"Saved {Path(path).name}")
@@ -584,6 +780,7 @@ class EditorWindow(QMainWindow):
             self.settings.save()
             self._update_email_button_tooltip()
         img = self.scene.render_export_image()
+        self._record_or_update_history(img, source_action="email")
         outcome = copy_and_email_snip(img, fmt=fmt)
         self.toast.show_message(outcome.message, duration_ms=3200)
 
@@ -591,6 +788,7 @@ class EditorWindow(QMainWindow):
         if self.view.is_editing_text():
             self.view.commit_text_edit()
         img = self.scene.render_export_image()
+        self._record_or_update_history(img, source_action="pin")
         doc = self.scene.serialize_document()
         self.hide()
         self.pin_requested.emit(img, doc)
@@ -602,6 +800,7 @@ class EditorWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self.view.is_editing_text():
             self.view.commit_text_edit()
+        self._sync_active_history_if_dirty()
         if not self.force_quit and self.settings.minimize_to_tray:
             event.ignore()
             self.hide()

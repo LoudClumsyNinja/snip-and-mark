@@ -119,10 +119,10 @@ class HelpDialog(QDialog):
         )
         g_lay.addWidget(
             _styled_card(
-                "3. Pin to Screen",
-                "Click the green Pin button (Ctrl+P) to float your snip always-on-top right in place. "
-                "Drag it anywhere, scroll the mouse wheel to grow/shrink without cropping, Ctrl+Scroll for opacity, "
-                "or right-click a pin → Edit Markups in Editor to keep editing vector markups later.",
+                "3. Pin to Screen & Re-Edit Last 20 Snips",
+                "Click Pin (Ctrl+P) to float your snip always-on-top, or Email (Ctrl+M) to copy & attach PNG/JPG to a new draft email. "
+                "Finished a snip and want to tweak or add more markups? Open System Tray -> Edit Last Snip (or Recent Snips) "
+                "to reopen any of your last 20 snips with all vector markups still 100% editable.",
             )
         )
         g_lay.addStretch(1)

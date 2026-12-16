@@ -206,6 +206,14 @@ def _paint_icon(name: str, painter: QPainter, color: QColor, stroke_w: float = 1
         painter.drawLine(QPointF(16.5, 5.5), QPointF(16.5, 9.5))
         painter.drawLine(QPointF(12.5, 9.5), QPointF(16.5, 9.5))
 
+    elif name == "history":
+        rect = QRectF(4.8, 4.8, 14.4, 14.4)
+        painter.drawArc(rect, 35 * 16, 295 * 16)
+        painter.drawLine(QPointF(5.4, 5.4), QPointF(5.4, 9.2))
+        painter.drawLine(QPointF(5.4, 9.2), QPointF(9.2, 9.2))
+        painter.drawLine(QPointF(12.0, 8.2), QPointF(12.0, 12.2))
+        painter.drawLine(QPointF(12.0, 12.2), QPointF(15.0, 13.8))
+
     elif name == "help":
         painter.drawEllipse(QRectF(3.5, 3.5, 17.0, 17.0))
         qpath = QPainterPath()

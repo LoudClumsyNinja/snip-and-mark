@@ -84,11 +84,11 @@ def test_help_menu_button_actions_and_inline_toolbar() -> None:
     btn.action_triggered.connect(triggered.append)
 
     actions = [act for act in btn.popup_menu().actions() if not act.isSeparator()]
-    assert len(actions) == 6
+    assert len(actions) == 7
     for act in actions:
         act.trigger()
 
-    assert triggered == ["help", "welcome", "suggest", "report_issue", "customize", "donate"]
+    assert triggered == ["recent_snips", "help", "welcome", "suggest", "report_issue", "customize", "donate"]
 
     tb = InlineToolBar()
     props = PropertiesBar()
