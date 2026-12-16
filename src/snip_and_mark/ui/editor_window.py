@@ -117,7 +117,7 @@ class EditorWindow(QMainWindow):
 
         self.setWindowTitle("Snip & Mark")
         self.setWindowIcon(make_app_icon())
-        self.resize(1340, 800)
+        self.resize(1380, 800)
 
         self.scene = MarkupScene(parent=self)
         self.scene.overflow_bg = settings.overflow_bg
@@ -168,6 +168,11 @@ class EditorWindow(QMainWindow):
         tb = QToolBar("Main Toolbar", self)
         tb.setMovable(False)
         tb.setIconSize(QSize(18, 18))
+        tb.setStyleSheet(
+            "QToolBar { spacing: 2px; padding: 3px 6px; }"
+            "QToolBar QToolButton { padding: 4px 6px; }"
+            "QToolBar QToolButton#PrimaryActionBtn, QToolBar QToolButton#PinActionBtn { padding: 4px 9px; }"
+        )
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
 
         def add_btn(
@@ -246,7 +251,7 @@ class EditorWindow(QMainWindow):
 
         tb.addSeparator()
 
-        bg_lbl = QLabel(" Margin Bg: ")
+        bg_lbl = QLabel(" Margin: ")
         bg_lbl.setStyleSheet("color: #9CA3AF;")
         tb.addWidget(bg_lbl)
 
@@ -254,6 +259,7 @@ class EditorWindow(QMainWindow):
         self.combo_margin_bg.addItem("White", "white")
         self.combo_margin_bg.addItem("Transparent", "transparent")
         self.combo_margin_bg.addItem("Dark", "dark")
+        self.combo_margin_bg.setMaximumWidth(106)
         self.combo_margin_bg.setToolTip("Background color when Callouts extend outside the screenshot")
         idx = self.combo_margin_bg.findData(self.scene.overflow_bg)
         self.combo_margin_bg.setCurrentIndex(max(0, idx))
@@ -326,7 +332,7 @@ class EditorWindow(QMainWindow):
     def _build_recent_panel(self) -> QWidget:
         panel = QFrame(self)
         panel.setObjectName("RecentSnipsPanel")
-        panel.setFixedWidth(226)
+        panel.setFixedWidth(258)
         panel.setStyleSheet(
             "QFrame#RecentSnipsPanel {"
             " background-color: #181B21;"
