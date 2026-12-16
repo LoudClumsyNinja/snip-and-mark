@@ -24,6 +24,7 @@ from snip_and_mark.platform.win_hotkey import (
 )
 from snip_and_mark.platform.win_startup import is_running_as_msix
 from snip_and_mark.ui.icons import make_app_icon
+from snip_and_mark.ui.properties_bar import CrispCheckBox
 from snip_and_mark.ui.settings_dialog import (
     PRINTSCREEN_KEY,
     _KeyCaptureFilter,
@@ -112,7 +113,7 @@ class WelcomeDialog(QDialog):
         self.edit_hotkey.textChanged.connect(self._update_printscreen_hint)
         self._update_printscreen_hint()
 
-        self.chk_startup = QCheckBox("Start Snip && Mark automatically when Windows starts")
+        self.chk_startup = CrispCheckBox("Start Snip && Mark automatically when Windows starts")
         self.chk_startup.setChecked(settings.launch_at_startup)
         self.btn_startup_settings: QPushButton | None = None
         if is_running_as_msix():

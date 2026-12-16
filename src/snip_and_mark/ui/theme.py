@@ -167,8 +167,12 @@ QCheckBox::indicator {
     width: 15px;
     height: 15px;
     border-radius: 3px;
-    border: 1px solid #4B5563;
-    background-color: #1A1C21;
+    border: 1.5px solid #64748B;
+    background-color: #14171D;
+}
+
+QCheckBox::indicator:hover {
+    border-color: #94A3B8;
 }
 
 QCheckBox::indicator:checked {

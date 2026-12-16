@@ -124,8 +124,9 @@ def test_crisp_compact_toolbar_and_native_dpr_icons() -> None:
 
     floating = PropertiesBar(draggable=True)
     docked = PropertiesBar()
-    assert floating.height() == 36
-    assert docked.height() == 44
+    assert floating.height() == 32
+    assert docked.height() == 38
+    assert floating.sizeHint().width() < docked.sizeHint().width()
     floating.close()
     docked.close()
 

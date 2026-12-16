@@ -23,6 +23,7 @@ from snip_and_mark.platform.win_hotkey import (
     parse_hotkey_string,
 )
 from snip_and_mark.platform.win_startup import get_launch_at_startup, is_running_as_msix
+from snip_and_mark.ui.properties_bar import CrispCheckBox
 
 PRINTSCREEN_KEY = (0, 0x2C)
 
@@ -163,12 +164,12 @@ class SettingsDialog(QDialog):
         form.addRow("Email Attachment Format:", self.combo_email_format)
 
         # Minimize to tray
-        self.chk_tray = QCheckBox("Minimize Editor to System Tray on close")
+        self.chk_tray = CrispCheckBox("Minimize Editor to System Tray on close")
         self.chk_tray.setChecked(settings.minimize_to_tray)
         form.addRow("", self.chk_tray)
 
         # Launch at Windows startup
-        self.chk_startup = QCheckBox("Start Snip && Mark automatically when Windows starts")
+        self.chk_startup = CrispCheckBox("Start Snip && Mark automatically when Windows starts")
         self.btn_startup_settings: QPushButton | None = None
         if is_running_as_msix():
             self.chk_startup.setChecked(settings.launch_at_startup)

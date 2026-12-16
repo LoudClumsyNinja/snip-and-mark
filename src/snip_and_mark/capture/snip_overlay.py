@@ -588,23 +588,6 @@ class ScreenSnipOverlay(QWidget):
         self._tools_bar.reset_position_requested.connect(lambda: self._reset_bar_position("tools"))
 
         self._props_bar = PropertiesBar(self, draggable=True)
-        self._props_bar.setStyleSheet(
-            "QFrame#PropertiesBar {"
-            " background-color: rgba(24, 27, 33, 248);"
-            " border: 1px solid #3F4756;"
-            " border-radius: 2px;"
-            "}"
-            "QFrame#PropertiesBar QSpinBox, QFrame#PropertiesBar QDoubleSpinBox,"
-            " QFrame#PropertiesBar QComboBox {"
-            " border-radius: 2px; padding: 1px 4px; min-height: 20px;"
-            "}"
-            "QFrame#PropertiesBar QSpinBox, QFrame#PropertiesBar QDoubleSpinBox {"
-            " padding-right: 16px;"
-            "}"
-            "QFrame#PropertiesBar QToolButton { border-radius: 1px; }"
-            "QFrame#PropertiesBar QPushButton { border-radius: 2px; padding: 2px 8px; }"
-            "QFrame#PropertiesBar QCheckBox::indicator { border-radius: 1px; }"
-        )
         self._props_bar.style_edited.connect(self._scene.apply_style_to_selection_or_active)
         self._props_bar.set_default_requested.connect(self._on_set_default)
         self._props_bar.reset_default_requested.connect(self._on_reset_default)
