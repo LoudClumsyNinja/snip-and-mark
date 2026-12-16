@@ -15,7 +15,8 @@
   - Supports Classic Outlook (`/c ipm.note /a`), Thunderbird (`-compose`), New Outlook (`X-Unsent: 1` `.eml` via `ShellExecuteExW` ProgId dispatch), generic `.eml` desktop mail apps, and browser webmail (`mailto:` + Explorer file highlight + clipboard image).
   - Updated defaults & keyboard flow: default global hotkey is now ``Ctrl+` `` (with `Suggested HotKeys:` excluding `PrintScreen`), Windows startup defaults to enabled (unpackaged + `AppxManifest.xml` `StartupTask`), `Esc` now steps cleanly in 3 presses (exit text -> Select `V` -> Copy & exit), and `F2` toggles inline text editing on selected text markups like Excel.
   - Updated all Microsoft Store screenshots (including zoomed toolbar tour with `Email (Ctrl+M)` and `+ Leader` on Properties Bar) and built `dist\SnipAndMark_1.1.0.0_x64.msix`.
-  - Automated test suite: `56/56` tests passing (`.\.venv\Scripts\python.exe -m pytest -v`).
+  - Enabled snipping directly over `EditorWindow` ("Edit Last Snip") and nested **snip-a-snip** capture (`SnipSessionController` stack up to 3 levels with Properties Bar & Toolbar auto-highlight rects, resume on cancel, clean teardown on finish).
+  - Automated test suite: `57/57` tests passing (`.\.venv\Scripts\python.exe -m pytest -v`).
 
 ---
 

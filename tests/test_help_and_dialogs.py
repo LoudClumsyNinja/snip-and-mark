@@ -393,11 +393,11 @@ def test_app_single_instance_dispatch_and_double_snip_guard(tmp_path: Path, monk
         assert ed.isVisible() is True
         controller.start_snip()
         assert controller._pending_snip is True
-        assert controller._editor_was_visible is True
-        assert ed.isVisible() is False
-        # Second rapid call must NOT clobber _editor_was_visible to False
+        # Editor window stays visible so users can snip directly over "Edit Last Snip"
+        assert ed.isVisible() is True
+        # Second rapid call while pending is safely ignored
         controller.start_snip()
-        assert controller._editor_was_visible is True
+        assert ed.isVisible() is True
         controller._pending_snip = False
     finally:
         controller.quit_app()

@@ -1136,3 +1136,94 @@ def test_f2_toggles_inline_text_editing_like_excel() -> None:
         assert scene.active_tool == ToolType.CALLOUT
     finally:
         view.close()
+
+
+def test_nested_snip_captures_active_snip_bars_and_resume_or_finish(monkeypatch) -> None:
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QPixmap
+    from snip_and_mark.capture import snip_overlay as ov_mod
+    from snip_and_mark.capture.screen_capture import CapturedDesktop
+    from snip_and_mark.capture.snip_overlay import MAX_SNIP_STACK_DEPTH, SnipSessionController
+
+    _ensure_app()
+
+    def _make_desktop(color: str) -> CapturedDesktop:
+        pix = QPixmap(800, 600)
+        pix.fill(QColor(color))
+        return CapturedDesktop(
+            virtual_rect=QRect(0, 0, 800, 600),
+            dpr=1.0,
+            pixmap=pix,
+            screen_rects=[QRect(0, 0, 800, 600)],
+            window_rects=[QRect(10, 10, 200, 150)],
+            window_hwnds=[12345],
+        )
+
+    ctrl = SnipSessionController()
+    copied: list[QImage] = []
+    cancelled: list[bool] = []
+    ctrl.copied.connect(copied.append)
+    ctrl.cancelled.connect(lambda: cancelled.append(True))
+
+    visible_during_capture: list[bool] = []
+    call_count = {"n": 0}
+
+    def _fake_capture() -> CapturedDesktop:
+        call_count["n"] += 1
+        if ctrl._overlay is not None:
+            visible_during_capture.append(ctrl._overlay.isVisible())
+        return _make_desktop("#112233" if call_count["n"] == 1 else "#223344")
+
+    monkeypatch.setattr(ov_mod, "capture_virtual_desktop", _fake_capture)
+
+    try:
+        # 1. Start Snip #1 and enter annotating mode so Toolbar & Properties Bar are visible
+        ctrl.start()
+        assert ctrl.is_active() is True
+        ov1 = ctrl._overlay
+        assert ov1 is not None
+        ov1._enter_annotating_mode(QRect(80, 90, 420, 260))
+        assert ov1._props_bar is not None and ov1._props_bar.isVisible() is True
+        assert ov1._tools_bar is not None and ov1._tools_bar.isVisible() is True
+
+        # 2. Start Snip #2 while Snip #1 is active ("snip a snip in action")
+        assert ctrl.can_start_snip() is True
+        ctrl.start()
+        assert visible_during_capture == [True]
+        assert ov1.isVisible() is False
+        assert len(ctrl._paused_overlays) == 1
+        ov2 = ctrl._overlay
+        assert ov2 is not None and ov2 is not ov1
+        # Snip #2 auto-highlight targets must be Snip #1's Properties Bar, Toolbar, and locked snip (no stale desktop HWNDs)
+        assert len(ov2.captured.window_rects) == 3
+        assert ov2.captured.window_hwnds == [0, 0, 0]
+
+        # 3. Cancelling Snip #2 resumes Snip #1 cleanly without emitting cancelled
+        ctrl.cancel()
+        assert cancelled == []
+        assert ctrl.is_active() is True
+        assert ctrl._overlay is ov1
+        assert len(ctrl._paused_overlays) == 0
+        assert ov1.isVisible() is True
+
+        # 4. Nested depth caps at MAX_SNIP_STACK_DEPTH (3) and finishing copies & closes all layers
+        ctrl.start()  # depth 2
+        assert ctrl.can_start_snip() is True
+        ctrl.start()  # depth 3
+        assert len(ctrl._paused_overlays) == MAX_SNIP_STACK_DEPTH - 1
+        assert ctrl.can_start_snip() is False
+
+        ov3 = ctrl._overlay
+        assert ov3 is not None
+        ov3._enter_annotating_mode(QRect(40, 40, 240, 140))
+        ov3._do_copy()
+        assert len(copied) == 1
+        assert copied[0].width() == 240
+        assert copied[0].height() == 140
+        assert ctrl.is_active() is False
+        assert ctrl._overlay is None
+        assert ctrl._paused_overlays == []
+        assert cancelled == []
+    finally:
+        if ctrl.is_active():
+            ctrl._close_overlay()

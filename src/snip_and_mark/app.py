@@ -160,7 +160,6 @@ class SnipAndMarkApp:
         self.hotkey_mgr = GlobalHotkeyManager()
         self._pins: list[PinWindow] = []
         self._editing_pin_origin: tuple[QPoint, float] | None = None
-        self._editor_was_visible: bool = False
         self._pending_snip: bool = False
 
         self._setup_tray()
@@ -258,7 +257,7 @@ class SnipAndMarkApp:
         menu = QMenu()
         self._tray_menu = menu
         self.act_tray_snip = menu.addAction(f"New Snip ({self.settings.hotkey})")
-        self.act_tray_snip.triggered.connect(self.start_snip)
+        self.act_tray_snip.triggered.connect(lambda: self.start_snip(delay_ms=120))
 
         self.act_tray_edit_last = menu.addAction(
             make_tool_icon("history", "#60A5FA"), "Edit Last Snip"
@@ -308,7 +307,7 @@ class SnipAndMarkApp:
         self.tray.show()
 
     def _wire_signals(self) -> None:
-        self.hotkey_mgr.triggered.connect(self.start_snip)
+        self.hotkey_mgr.triggered.connect(lambda: self.start_snip(delay_ms=0))
         self.snip_controller.copied.connect(self._on_inline_copied)
         self.snip_controller.pinned.connect(self._on_inline_pinned)
         self.snip_controller.save_requested.connect(self._on_inline_save)
@@ -396,15 +395,12 @@ class SnipAndMarkApp:
         self.show_editor()
         self._get_editor().paste_from_clipboard()
 
-    def start_snip(self) -> None:
-        if self._pending_snip or self.snip_controller.is_active():
+    def start_snip(self, delay_ms: int = 0) -> None:
+        if self._pending_snip or not self.snip_controller.can_start_snip():
             return
         self._editing_pin_origin = None
         self._pending_snip = True
-        self._editor_was_visible = self._editor is not None and self._editor.isVisible()
-        if self._editor_was_visible and self._editor is not None:
-            self._editor.hide()
-        QTimer.singleShot(180, self._begin_snip_session)
+        QTimer.singleShot(max(0, int(delay_ms)), self._begin_snip_session)
 
     def _begin_snip_session(self) -> None:
         self._pending_snip = False
@@ -480,8 +476,7 @@ class SnipAndMarkApp:
         self._create_pin(image, doc_state, pos=global_pos, dpr=dpr)
 
     def _on_snip_cancelled(self) -> None:
-        if self._editor_was_visible:
-            self.show_editor()
+        pass
 
     def _on_editor_pin_requested(self, image: QImage, doc_state: dict[str, Any]) -> None:
         origin = self._editing_pin_origin

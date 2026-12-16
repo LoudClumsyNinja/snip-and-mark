@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGraphicsItem,
     QGraphicsPathItem,
@@ -1150,8 +1151,43 @@ class ScreenSnipOverlay(QWidget):
         painter.restore()
 
 
+MAX_SNIP_STACK_DEPTH = 3
+
+
+def _extract_overlay_highlight_rects(
+    overlay: ScreenSnipOverlay,
+    virtual_rect: QRect,
+) -> list[QRect]:
+    """Return mapped highlightable rects (Properties Bar, Toolbar, locked snip) from an active overlay."""
+    ow = max(1, overlay.width())
+    oh = max(1, overlay.height())
+    vw = max(1, virtual_rect.width())
+    vh = max(1, virtual_rect.height())
+    bounds = QRect(0, 0, vw, vh)
+
+    def _map_rect(r: QRect) -> QRect:
+        return QRect(
+            round(r.left() * vw / float(ow)),
+            round(r.top() * vh / float(oh)),
+            round(r.width() * vw / float(ow)),
+            round(r.height() * vh / float(oh)),
+        ).intersected(bounds)
+
+    results: list[QRect] = []
+    for bar in (overlay._props_bar, overlay._tools_bar):
+        if bar is not None and shiboken6.isValid(bar) and bar.isVisible():
+            mapped = _map_rect(bar.geometry())
+            if mapped.width() >= 12 and mapped.height() >= 12:
+                results.append(mapped)
+    if overlay._phase == "annotating" and not overlay._locked_sel.isEmpty():
+        mapped_sel = _map_rect(overlay._locked_sel)
+        if mapped_sel.width() >= 12 and mapped_sel.height() >= 12:
+            results.append(mapped_sel)
+    return results
+
+
 class SnipSessionController(QObject):
-    """Coordinates the unified multi-monitor inline snip overlay."""
+    """Coordinates the unified multi-monitor inline snip overlay (including nested snip-a-snip)."""
 
     copied = Signal(QImage)
     pinned = Signal(QImage, dict, QPoint, float)
@@ -1169,33 +1205,73 @@ class SnipSessionController(QObject):
         super().__init__(parent)
         self.settings = settings
         self._overlay: ScreenSnipOverlay | None = None
+        self._paused_overlays: list[ScreenSnipOverlay] = []
         self._active: bool = False
 
     def is_active(self) -> bool:
         return self._active
 
+    def can_start_snip(self) -> bool:
+        return not self._active or (1 + len(self._paused_overlays)) < MAX_SNIP_STACK_DEPTH
+
     def start(self) -> None:
-        if self._active:
+        if not self.can_start_snip():
             return
+        prev_overlay = self._overlay if (self._active and self._overlay is not None) else None
+        if prev_overlay is not None and shiboken6.isValid(prev_overlay):
+            try:
+                prev_overlay._hover_timer.stop()
+            except RuntimeError:
+                pass
+            prev_overlay.repaint()
+            QApplication.processEvents()
+        else:
+            prev_overlay = None
+
         desktop = capture_virtual_desktop()
         if desktop is None:
-            self.cancelled.emit()
+            if prev_overlay is None:
+                self.cancelled.emit()
             return
+
+        if prev_overlay is not None:
+            nested_rects = _extract_overlay_highlight_rects(prev_overlay, desktop.virtual_rect)
+            desktop.window_rects = nested_rects
+            desktop.window_hwnds = [0] * len(nested_rects)
+            popup = QApplication.activePopupWidget()
+            while popup is not None:
+                popup.close()
+                popup = QApplication.activePopupWidget()
+            prev_overlay.hide()
+            self._paused_overlays.append(prev_overlay)
+
         self._active = True
-        self._overlay = ScreenSnipOverlay(desktop, self, settings=self.settings)
-        self._overlay.show()
-        self._overlay.raise_()
-        self._overlay.activateWindow()
+        ov = ScreenSnipOverlay(desktop, self, settings=self.settings)
+        if QApplication.activeModalWidget() is not None:
+            ov.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self._overlay = ov
+        ov.show()
+        ov.raise_()
+        ov.activateWindow()
+
+    def _destroy_overlay_widget(self, ov: ScreenSnipOverlay | None) -> None:
+        if ov is not None and shiboken6.isValid(ov):
+            ov.prepare_close()
+            try:
+                ov._hover_timer.stop()
+            except RuntimeError:
+                pass
+            ov.hide()
+            ov._cached_qimage = QImage()
+            ov.close()
+            ov.deleteLater()
 
     def _close_overlay(self) -> None:
-        if self._overlay is not None:
-            self._overlay.prepare_close()
-            self._overlay._hover_timer.stop()
-            self._overlay.hide()
-            self._overlay._cached_qimage = QImage()
-            self._overlay.close()
-            self._overlay.deleteLater()
-            self._overlay = None
+        self._destroy_overlay_widget(self._overlay)
+        self._overlay = None
+        for paused in self._paused_overlays:
+            self._destroy_overlay_widget(paused)
+        self._paused_overlays.clear()
         clear_uia_cache()
         self._active = False
 
@@ -1250,5 +1326,19 @@ class SnipSessionController(QObject):
     def cancel(self) -> None:
         if not self._active:
             return
-        self._close_overlay()
+        self._destroy_overlay_widget(self._overlay)
+        self._overlay = None
+        while self._paused_overlays:
+            resumed = self._paused_overlays.pop()
+            if shiboken6.isValid(resumed):
+                self._overlay = resumed
+                self._active = True
+                resumed.show()
+                resumed.raise_()
+                resumed.activateWindow()
+                if resumed._view is not None and shiboken6.isValid(resumed._view):
+                    resumed._view.setFocus()
+                return
+        clear_uia_cache()
+        self._active = False
         self.cancelled.emit()
