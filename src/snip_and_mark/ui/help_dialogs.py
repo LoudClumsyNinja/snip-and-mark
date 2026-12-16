@@ -144,6 +144,7 @@ class HelpDialog(QDialog):
             f"{'H / P':<18} Highlighter / Freehand Pen\n"
             f"{'T / S / B':<18} Text Box / Sequence Pin (1,2,3) / Blur\n"
             f"{'Ctrl+C / Ctrl+S':<18} Copy to Clipboard / Save Image\n"
+            f"{'Ctrl+M':<18} Copy snip & attach to new draft email (PNG/JPG)\n"
             f"{'Ctrl+P':<18} Pin floating snip to screen\n"
             f"{'Ctrl+Drag / Ctrl+D':<18} Duplicate markup (hold Shift to lock straight)\n"
             f"{'Shift+Drag':<18} Move markup straight horizontally or vertically\n"

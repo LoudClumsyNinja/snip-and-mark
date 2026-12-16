@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
     QHBoxLayout,
+    QMenu,
     QToolButton,
     QWidget,
 )
@@ -262,6 +263,7 @@ class InlineToolBar(QFrame):
     redo_requested = Signal()
     pin_requested = Signal()
     save_requested = Signal()
+    email_requested = Signal(str)
     copy_requested = Signal()
     cancel_requested = Signal()
     help_action_requested = Signal(str)
@@ -348,6 +350,16 @@ class InlineToolBar(QFrame):
             style="QToolButton:hover { background-color: #134E4A; border: 1px solid #14B8A6; }",
         )
         self.btn_save = self._make_action_btn("save", "Save As... (Ctrl+S)", self.save_requested.emit)
+        self._email_format: str = "png"
+        self.btn_email = self._make_action_btn(
+            "email",
+            "Copy & Email Snip as PNG (Ctrl+M) - Right-click for PNG / JPG",
+            lambda: self.email_requested.emit(""),
+            color="#38BDF8",
+            style="QToolButton:hover { background-color: #0C4A6E; border: 1px solid #0284C7; }",
+        )
+        self.btn_email.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_email.customContextMenuRequested.connect(self._show_email_format_menu)
         self.btn_copy = self._make_action_btn(
             "copy",
             "Copy to Clipboard (Ctrl+C)",
@@ -368,6 +380,7 @@ class InlineToolBar(QFrame):
 
         lay.addWidget(self.btn_pin)
         lay.addWidget(self.btn_save)
+        lay.addWidget(self.btn_email)
         lay.addWidget(self.btn_copy)
         lay.addWidget(self._make_sep())
         lay.addWidget(self.btn_help)
@@ -403,6 +416,28 @@ class InlineToolBar(QFrame):
         btn = self._tool_buttons.get(tool)
         if btn is not None:
             btn.setChecked(True)
+
+    def set_email_format(self, fmt: str) -> None:
+        self._email_format = "jpg" if str(fmt).strip().lower() in ("jpg", "jpeg") else "png"
+        self.btn_email.setToolTip(
+            f"Copy & Email Snip as {self._email_format.upper()} (Ctrl+M) - Right-click for PNG / JPG"
+        )
+
+    def _show_email_format_menu(self, pos: QPoint) -> None:
+        menu = QMenu(self)
+        act_png = menu.addAction("Email as PNG (.png)")
+        act_png.setCheckable(True)
+        act_png.setChecked(self._email_format == "png")
+        act_jpg = menu.addAction("Email as JPEG (.jpg)")
+        act_jpg.setCheckable(True)
+        act_jpg.setChecked(self._email_format == "jpg")
+        chosen = menu.exec(self.btn_email.mapToGlobal(pos))
+        if chosen is act_png:
+            self.set_email_format("png")
+            self.email_requested.emit("png")
+        elif chosen is act_jpg:
+            self.set_email_format("jpg")
+            self.email_requested.emit("jpg")
 
     def set_drag_bounds_resolver(
         self,

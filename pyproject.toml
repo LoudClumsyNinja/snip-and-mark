@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "snip-and-mark"
-version = "1.0.0"
+version = "1.1.0"
 description = "Windows screen snipping, editable vector markup, and always-on-top pinning tool."
 readme = "README.md"
 license = { text = "MIT" }

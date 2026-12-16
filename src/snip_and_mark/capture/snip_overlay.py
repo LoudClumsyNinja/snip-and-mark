@@ -577,6 +577,8 @@ class ScreenSnipOverlay(QWidget):
         self._tools_bar.redo_requested.connect(self._scene.undo_stack.redo)
         self._tools_bar.pin_requested.connect(self._do_pin)
         self._tools_bar.save_requested.connect(self._do_save)
+        self._tools_bar.set_email_format(self.settings.email_format if self.settings else "png")
+        self._tools_bar.email_requested.connect(self._do_email)
         self._tools_bar.copy_requested.connect(self._do_copy)
         self._tools_bar.cancel_requested.connect(self.controller.cancel)
         self._tools_bar.help_action_requested.connect(self._on_help_action_requested)
@@ -633,6 +635,8 @@ class ScreenSnipOverlay(QWidget):
 
         sc_save = QShortcut(QKeySequence("Ctrl+S"), self)
         sc_save.activated.connect(self._do_save)
+        sc_email = QShortcut(QKeySequence("Ctrl+M"), self)
+        sc_email.activated.connect(lambda: self._do_email(""))
         sc_pin = QShortcut(QKeySequence("Ctrl+P"), self)
         sc_pin.activated.connect(self._do_pin)
 
@@ -951,6 +955,13 @@ class ScreenSnipOverlay(QWidget):
         img = self._scene.render_export_image()
         self.controller.finish_save(img)
 
+    def _do_email(self, fmt_override: str = "") -> None:
+        if self._scene is None:
+            return
+        self._commit_if_editing()
+        img = self._scene.render_export_image()
+        self.controller.finish_email(img, fmt_override)
+
     def _on_help_action_requested(self, action_id: str) -> None:
         if self._scene is not None and len(self._scene.markup_items()) > 0:
             ans = QMessageBox.question(
@@ -1142,6 +1153,7 @@ class SnipSessionController(QObject):
     copied = Signal(QImage)
     pinned = Signal(QImage, dict, QPoint, float)
     save_requested = Signal(QImage)
+    email_requested = Signal(QImage, str)
     menu_action_requested = Signal(str)
     cancelled = Signal()
 
@@ -1200,6 +1212,12 @@ class SnipSessionController(QObject):
             return
         self._close_overlay()
         self.save_requested.emit(image)
+
+    def finish_email(self, image: QImage, fmt_override: str = "") -> None:
+        if not self._active:
+            return
+        self._close_overlay()
+        self.email_requested.emit(image, fmt_override)
 
     def finish_pin(
         self,

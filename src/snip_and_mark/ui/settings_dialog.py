@@ -152,6 +152,14 @@ class SettingsDialog(QDialog):
         self.combo_overflow_bg.setCurrentIndex(max(0, idx))
         form.addRow("Export Margin Background:", self.combo_overflow_bg)
 
+        # Email attachment format
+        self.combo_email_format = QComboBox()
+        self.combo_email_format.addItem("PNG Image (.png) - Crisp text & markups", "png")
+        self.combo_email_format.addItem("JPEG Image (.jpg) - Smaller file size", "jpg")
+        idx_em = self.combo_email_format.findData(settings.email_format)
+        self.combo_email_format.setCurrentIndex(max(0, idx_em))
+        form.addRow("Email Attachment Format:", self.combo_email_format)
+
         # Minimize to tray
         self.chk_tray = QCheckBox("Minimize Editor to System Tray on close")
         self.chk_tray.setChecked(settings.minimize_to_tray)
@@ -258,6 +266,7 @@ class SettingsDialog(QDialog):
             return
         self.accepted_hotkey = hk
         self.accepted_overflow_bg = str(self.combo_overflow_bg.currentData() or "white")
+        self.accepted_email_format = str(self.combo_email_format.currentData() or "png")
         self.accepted_minimize_to_tray = self.chk_tray.isChecked()
         self.accepted_launch_at_startup = self.chk_startup.isChecked()
         self.accept()

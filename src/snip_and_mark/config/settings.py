@@ -22,6 +22,7 @@ class SettingsManager:
         self.config_path = config_path or default_config_path()
         self.hotkey: str = "Ctrl+Alt+A"
         self.overflow_bg: str = "white"  # "white" | "transparent" | "dark"
+        self.email_format: str = "png"  # "png" | "jpg"
         self.last_save_dir: str = ""
         self.minimize_to_tray: bool = True
         self.first_run_completed: bool = False
@@ -47,6 +48,10 @@ class SettingsManager:
         overflow_bg = data.get("overflow_bg")
         if overflow_bg in ("white", "transparent", "dark"):
             self.overflow_bg = overflow_bg
+
+        email_format = data.get("email_format")
+        if email_format in ("png", "jpg"):
+            self.email_format = email_format
 
         last_save_dir = data.get("last_save_dir")
         if isinstance(last_save_dir, str):
@@ -77,6 +82,7 @@ class SettingsManager:
         payload = {
             "hotkey": self.hotkey,
             "overflow_bg": self.overflow_bg,
+            "email_format": self.email_format,
             "last_save_dir": self.last_save_dir,
             "minimize_to_tray": self.minimize_to_tray,
             "first_run_completed": self.first_run_completed,

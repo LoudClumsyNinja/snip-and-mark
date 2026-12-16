@@ -6,11 +6,10 @@
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   IgnorableNamespaces="uap rescap desktop">
 
-  <!-- Replace Publisher & Identity Name with the values assigned in Microsoft Partner Center -->
   <Identity
     Name="CyrenicSystems.SnipMark"
     Publisher="CN=4E31A5B0-65EB-467C-9630-895C10858E65"
-    Version="1.0.0.0"
+    Version="1.1.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

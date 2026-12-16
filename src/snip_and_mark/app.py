@@ -19,6 +19,7 @@ from snip_and_mark.capture.snip_overlay import SnipSessionController
 from snip_and_mark.config.links import APP_NAME
 from snip_and_mark.config.logger import copy_image_to_clipboard_with_retry, setup_logging
 from snip_and_mark.config.settings import SettingsManager
+from snip_and_mark.platform.win_email import copy_and_email_snip, normalize_email_format
 from snip_and_mark.platform.win_hotkey import GlobalHotkeyManager
 from snip_and_mark.platform.win_startup import set_launch_at_startup
 from snip_and_mark.ui.editor_window import EditorWindow
@@ -295,6 +296,7 @@ class SnipAndMarkApp:
         self.snip_controller.copied.connect(self._on_inline_copied)
         self.snip_controller.pinned.connect(self._on_inline_pinned)
         self.snip_controller.save_requested.connect(self._on_inline_save)
+        self.snip_controller.email_requested.connect(self._on_inline_email)
         self.snip_controller.menu_action_requested.connect(self.open_support_action)
         self.snip_controller.cancelled.connect(self._on_snip_cancelled)
 
@@ -392,6 +394,21 @@ class SnipAndMarkApp:
                 QSystemTrayIcon.MessageIcon.Warning,
                 2500,
             )
+
+    def _on_inline_email(self, image: QImage, fmt_override: str = "") -> None:
+        fmt = normalize_email_format(fmt_override or self.settings.email_format)
+        if fmt_override and fmt != self.settings.email_format:
+            self.settings.email_format = fmt
+            self.settings.save()
+            if self._editor is not None:
+                self._editor.sync_defaults_from_settings()
+        outcome = copy_and_email_snip(image, fmt=fmt)
+        icon = (
+            QSystemTrayIcon.MessageIcon.Information
+            if outcome.draft_opened
+            else QSystemTrayIcon.MessageIcon.Warning
+        )
+        self.tray.showMessage(APP_NAME, outcome.message, icon, 3000)
 
     def _on_inline_pinned(
         self,
@@ -515,6 +532,7 @@ class SnipAndMarkApp:
             old_hk = self.settings.hotkey
             self.settings.hotkey = dlg.accepted_hotkey
             self.settings.overflow_bg = dlg.accepted_overflow_bg
+            self.settings.email_format = dlg.accepted_email_format
             self.settings.minimize_to_tray = dlg.accepted_minimize_to_tray
             self.settings.launch_at_startup = dlg.accepted_launch_at_startup
             self.settings.save()

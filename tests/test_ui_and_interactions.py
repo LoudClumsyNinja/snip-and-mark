@@ -894,3 +894,118 @@ def test_overlay_prepare_close_blocks_teardown_signal_crash() -> None:
     overlay._on_editing_text_changed(False)
     assert overlay._scene is None
     _ = scene
+
+
+def test_email_attachment_png_jpg_alpha_and_unsent_eml(tmp_path: Path) -> None:
+    from snip_and_mark.platform.win_email import (
+        build_unsent_eml_file,
+        save_snip_email_attachment,
+    )
+
+    _ensure_app()
+    img = QImage(64, 48, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    img.setPixelColor(10, 10, QColor("#2563EB"))
+
+    png_path = save_snip_email_attachment(img, fmt="png", temp_dir=tmp_path)
+    assert png_path.exists()
+    assert png_path.suffix == ".png"
+    loaded_png = QImage(str(png_path))
+    assert not loaded_png.isNull()
+    assert loaded_png.pixelColor(0, 0).alpha() == 0
+    assert loaded_png.pixelColor(10, 10).blue() > 200
+
+    jpg_path = save_snip_email_attachment(img, fmt="jpg", temp_dir=tmp_path)
+    assert jpg_path.exists()
+    assert jpg_path.suffix == ".jpg"
+    loaded_jpg = QImage(str(jpg_path))
+    assert not loaded_jpg.isNull()
+    # Transparent pixel must composite cleanly to white, never black
+    corner = loaded_jpg.pixelColor(0, 0)
+    assert corner.red() >= 250 and corner.green() >= 250 and corner.blue() >= 250
+
+    eml_path = build_unsent_eml_file(jpg_path)
+    assert eml_path.exists()
+    eml_bytes = eml_path.read_bytes()
+    assert eml_bytes.startswith(b"X-Unsent: 1\r\n")
+    assert jpg_path.name.encode("utf-8") in eml_bytes
+
+
+def test_email_button_and_format_override_across_ui(tmp_path: Path, monkeypatch) -> None:
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QGuiApplication, QPixmap
+    from snip_and_mark.capture.screen_capture import CapturedDesktop
+    from snip_and_mark.capture.snip_overlay import ScreenSnipOverlay, SnipSessionController
+    from snip_and_mark.platform import win_email
+    from snip_and_mark.ui.inline_toolbar import InlineToolBar
+
+    _ensure_app()
+    launched: list[Path] = []
+
+    def _fake_launch(path: Path) -> tuple[bool, str]:
+        launched.append(path)
+        return True, "outlook_cli"
+
+    monkeypatch.setattr(win_email, "_launch_email_draft_with_attachment", _fake_launch)
+    monkeypatch.setattr(win_email, "get_email_temp_dir", lambda: tmp_path / "email_tmp")
+
+    settings = SettingsManager(tmp_path / "settings.json")
+    assert settings.email_format == "png"
+
+    # 1. SettingsDialog exposes Email Attachment Format combo
+    dlg = SettingsDialog(settings)
+    assert dlg.combo_email_format.currentData() == "png"
+    dlg.combo_email_format.setCurrentIndex(dlg.combo_email_format.findData("jpg"))
+    dlg._on_accept()
+    assert dlg.accepted_email_format == "jpg"
+    dlg.close()
+
+    # 2. InlineToolBar Email button emits signal and updates tooltip
+    bar = InlineToolBar()
+    emitted_fmts: list[str] = []
+    bar.email_requested.connect(emitted_fmts.append)
+    bar.set_email_format("jpg")
+    assert "JPG" in bar.btn_email.toolTip()
+    bar.btn_email.click()
+    assert emitted_fmts == [""]
+    bar.close()
+
+    # 3. Overlay closes before emitting email_requested
+    pix = QPixmap(320, 240)
+    pix.fill(QColor("#F8FAFC"))
+    captured = CapturedDesktop(
+        virtual_rect=QRect(0, 0, 320, 240),
+        dpr=1.0,
+        pixmap=pix,
+        screen_rects=[QRect(0, 0, 320, 240)],
+        window_rects=[],
+    )
+    ctrl = SnipSessionController(settings=settings)
+    ctrl._active = True
+    overlay = ScreenSnipOverlay(captured, ctrl, settings=settings)
+    ctrl._overlay = overlay
+    overlay._enter_annotating_mode(QRect(20, 20, 180, 120))
+    overlay_events: list[tuple[bool, str]] = []
+    ctrl.email_requested.connect(lambda _img, fmt: overlay_events.append((ctrl.is_active(), fmt)))
+    overlay._do_email("jpg")
+    assert overlay_events == [(False, "jpg")]
+
+    # 4. EditorWindow.email_snip copies to clipboard, saves JPG, persists format, and launches draft
+    editor = EditorWindow(settings)
+    img = QImage(160, 100, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(QColor("#E2E8F0"))
+    editor.load_captured_image(img)
+    editor.email_snip("jpg")
+    assert settings.email_format == "jpg"
+    assert len(launched) == 1
+    assert launched[0].suffix == ".jpg"
+    assert not QGuiApplication.clipboard().image().isNull()
+
+    # 5. PinWindow.email_image uses persisted format and launches draft
+    pin = PinWindow(img, {"base_image": img, "items": []}, settings=settings)
+    pin.email_image()
+    assert len(launched) == 2
+    assert launched[1].suffix == ".jpg"
+
+    pin.close()
+    editor.close()

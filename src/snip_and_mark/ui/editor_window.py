@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QSizePolicy,
     QToolBar,
     QToolButton,
@@ -33,6 +34,7 @@ from snip_and_mark.config.style import (
     MarkupStyle,
     ToolType,
 )
+from snip_and_mark.platform.win_email import copy_and_email_snip, normalize_email_format
 from snip_and_mark.ui.help_menu import HelpMenuButton
 from snip_and_mark.ui.icons import make_app_icon, make_tool_icon
 from snip_and_mark.ui.properties_bar import PropertiesBar
@@ -244,6 +246,15 @@ class EditorWindow(QMainWindow):
         )
         add_btn("copy", "Copy", "Copy annotated image to clipboard (Ctrl+C)", self.copy_to_clipboard)
         add_btn("save", "Save", "Save image to disk (Ctrl+S)", self.save_image)
+        self.btn_email = add_btn(
+            "email",
+            "Email",
+            "",
+            lambda: self.email_snip(""),
+        )
+        self.btn_email.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_email.customContextMenuRequested.connect(self._show_email_format_menu)
+        self._update_email_button_tooltip()
         add_btn("settings", "", "Customize App", self.settings_requested.emit, text_beside=False)
         help_btn = HelpMenuButton(self, icon_size=18)
         help_btn.action_triggered.connect(self.help_action_requested.emit)
@@ -336,6 +347,8 @@ class EditorWindow(QMainWindow):
 
         sc_save = QShortcut(QKeySequence("Ctrl+S"), self)
         sc_save.activated.connect(self.save_image)
+        sc_email = QShortcut(QKeySequence("Ctrl+M"), self)
+        sc_email.activated.connect(lambda: self.email_snip(""))
         sc_pin = QShortcut(QKeySequence("Ctrl+P"), self)
         sc_pin.activated.connect(self.pin_to_screen)
         sc_new = QShortcut(QKeySequence("Ctrl+N"), self)
@@ -363,6 +376,8 @@ class EditorWindow(QMainWindow):
             self.combo_margin_bg.setCurrentIndex(max(0, idx))
         if hasattr(self, "btn_snip"):
             self.btn_snip.setToolTip(f"Capture screen region ({self.settings.hotkey} or Ctrl+N)")
+        if hasattr(self, "btn_email"):
+            self._update_email_button_tooltip()
         if hasattr(self, "properties_bar"):
             self._refresh_properties_bar()
 
@@ -538,6 +553,39 @@ class EditorWindow(QMainWindow):
         self.settings.last_save_dir = str(Path(path).parent)
         self.settings.save()
         self.toast.show_message(f"Saved {Path(path).name}")
+
+    def _update_email_button_tooltip(self) -> None:
+        fmt = normalize_email_format(self.settings.email_format).upper()
+        self.btn_email.setToolTip(
+            f"Copy & Email Snip as {fmt} (Ctrl+M) - Right-click for PNG / JPG"
+        )
+
+    def _show_email_format_menu(self, pos: QPoint) -> None:
+        cur = normalize_email_format(self.settings.email_format)
+        menu = QMenu(self)
+        act_png = menu.addAction("Email as PNG (.png)")
+        act_png.setCheckable(True)
+        act_png.setChecked(cur == "png")
+        act_jpg = menu.addAction("Email as JPEG (.jpg)")
+        act_jpg.setCheckable(True)
+        act_jpg.setChecked(cur == "jpg")
+        chosen = menu.exec(self.btn_email.mapToGlobal(pos))
+        if chosen is act_png:
+            self.email_snip("png")
+        elif chosen is act_jpg:
+            self.email_snip("jpg")
+
+    def email_snip(self, fmt_override: str = "") -> None:
+        if self.view.is_editing_text():
+            self.view.commit_text_edit()
+        fmt = normalize_email_format(fmt_override or self.settings.email_format)
+        if fmt_override and fmt != self.settings.email_format:
+            self.settings.email_format = fmt
+            self.settings.save()
+            self._update_email_button_tooltip()
+        img = self.scene.render_export_image()
+        outcome = copy_and_email_snip(img, fmt=fmt)
+        self.toast.show_message(outcome.message, duration_ms=3200)
 
     def pin_to_screen(self) -> None:
         if self.view.is_editing_text():

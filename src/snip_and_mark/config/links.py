@@ -1,12 +1,9 @@
-"""Centralized app version, support links, and Microsoft Store add-on IDs.
-
-Ugift code is configured; edit placeholder form/repo/Store ID values before publishing.
-"""
+"""Centralized app version, support links, and Microsoft Store add-on IDs."""
 
 from __future__ import annotations
 
 APP_NAME = "Snip & Mark"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # Google Forms for user suggestions and technical issue reports
 SUGGESTION_FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeje8gIcHunuRAAYfR3KuU4fuqZLwO3nGU1NM7WxDbgMZrRnQ/viewform"

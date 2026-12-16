@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QFileDialog, QMenu, QWidget
 
 from snip_and_mark.config.logger import copy_image_to_clipboard_with_retry
 from snip_and_mark.config.settings import SettingsManager
+from snip_and_mark.platform.win_email import copy_and_email_snip, normalize_email_format
 
 
 class PinWindow(QWidget):
@@ -118,6 +119,20 @@ class PinWindow(QWidget):
             self.settings.save()
         self._show_hud("Saved!")
 
+    def email_image(self, fmt_override: str = "") -> None:
+        raw_fmt = fmt_override or (self.settings.email_format if self.settings else "png")
+        fmt = normalize_email_format(raw_fmt)
+        if fmt_override and self.settings is not None and fmt != self.settings.email_format:
+            self.settings.email_format = fmt
+            self.settings.save()
+        outcome = copy_and_email_snip(self.image, fmt=fmt)
+        if outcome.draft_opened:
+            self._show_hud(f"Copied & Emailed ({fmt.upper()})!")
+        elif outcome.copied_to_clipboard:
+            self._show_hud("Copied (email failed)")
+        else:
+            self._show_hud("Email failed")
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
@@ -174,6 +189,10 @@ class PinWindow(QWidget):
             self.save_image()
             event.accept()
             return
+        if mods == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_M:
+            self.email_image()
+            event.accept()
+            return
         if mods == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_E:
             self.edit_requested.emit(self)
             event.accept()
@@ -190,6 +209,9 @@ class PinWindow(QWidget):
         act_copy.triggered.connect(self.copy_image)
         act_save = menu.addAction("Save As...\tCtrl+S")
         act_save.triggered.connect(self.save_image)
+        cur_fmt = normalize_email_format(self.settings.email_format if self.settings else "png").upper()
+        act_email = menu.addAction(f"Copy && Email ({cur_fmt})\tCtrl+M")
+        act_email.triggered.connect(lambda: self.email_image(""))
 
         menu.addSeparator()
         act_reset = menu.addAction("Reset Size (100%)")

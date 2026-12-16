@@ -175,6 +175,11 @@ def _paint_icon(name: str, painter: QPainter, color: QColor, stroke_w: float = 1
         painter.drawRect(QRectF(7.5, 4.5, 8.5, 5.5))
         painter.drawRect(QRectF(7.5, 13.0, 9.0, 6.5))
 
+    elif name == "email":
+        painter.drawRoundedRect(QRectF(3.5, 6.0, 17.0, 12.5), 1.6, 1.6)
+        painter.drawLine(QPointF(4.2, 6.8), QPointF(12.0, 13.0))
+        painter.drawLine(QPointF(19.8, 6.8), QPointF(12.0, 13.0))
+
     elif name == "settings":
         cx, cy = 12.0, 12.0
         painter.drawEllipse(QPointF(cx, cy), 3.5, 3.5)
